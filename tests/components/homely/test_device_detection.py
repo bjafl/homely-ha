@@ -49,3 +49,36 @@ class TestStructuredDetection:
         # isAlarmDevice False/None -> regex fallback (backwards compatible).
         dev = _alarm_device(is_alarm_device=None, sct=None, model_name="PIR Motion")
         assert pick_alarm_classes(dev) == [HomelyMotionSensor]
+
+
+class TestDeviceModelVendorAndType:
+    """API-reported manufacturer/connectivity type (2026-07 sniff)."""
+
+    def test_parses_model_vendor_and_device_type(self):
+        # Real device from the sniff: "Dør 3" entry sensor.
+        dev = Device.model_validate(
+            {
+                "id": "10000000-0000-4000-8000-000000000001",
+                "name": "Dør 3",
+                "online": True,
+                "modelId": "9b765375-e3f4-4627-b73c-b4143ce86c2c",
+                "modelName": "Alarm Entry Sensor 2",
+                "modelVendor": "frient A/S",
+                "deviceType": "ZIGBEE",
+                "features": {"alarm": {"states": {"alarm": {"value": False}}}},
+            }
+        )
+        assert dev.model_vendor == "frient A/S"
+        assert dev.device_type == "ZIGBEE"
+
+    def test_missing_model_vendor_is_none(self):
+        dev = Device.model_validate(
+            {
+                "id": "10000000-0000-4000-8000-000000000001",
+                "online": True,
+                "modelId": "9b765375-e3f4-4627-b73c-b4143ce86c2c",
+                "features": {"alarm": {"states": {"alarm": {"value": False}}}},
+            }
+        )
+        assert dev.model_vendor is None
+        assert dev.device_type is None
