@@ -38,7 +38,7 @@
 - **Bevisst utsatt (2026-07-05):** klient-side beregnet "entry-delay pending"-nedtelling. Verifisert at API-et **aldri** broadcaster et pending-signal mellom `ARMED_STAY` og `BREACHED` (verken WS eller REST-poll av `/alarm/state`) — inngangsforsinkelsen håndteres trolig lokalt på gateway/keypad. En utledet nedtelling er teknisk mulig (vi har `gateway.exitEntrySettings.entryTime` per modus + per-enhet `alarmProfile*`/`alarmReaction*`), men krever å korrekt tolke `alarmReaction* = FOLLOWER` sin semantikk, som er **gjettet fra navnet, ikke bekreftet** — feil tolkning gir en nedtelling som ikke stemmer med virkeligheten. Utsatt til `FOLLOWER`-oppførsel kan verifiseres (f.eks. en sniff med bevegelse under en aktiv inngangsforsinkelse). Se `docs/superpowers/plans/2026-07-05-alarm-state-mode-fixes.md` for kontekst.
 
 **Commits så langt på branchen (nyeste sist):**
-`3e3127e` alarm-robusthet+gateway · `f4af60c` docs · `4a8e9b9` gateway-tallsensorer+mixin · `d0d7288` remainingPinAttempts · `d1a4d6d` device-online · `03cd883` event-entitet · `3f81fb3` siren/keypad · `cb2195f` gateway-extras
+`bd1a732` alarm-robusthet+gateway · `83920fb` docs · `af22d2d` gateway-tallsensorer+mixin · `e429f55` remainingPinAttempts · `478ecdf` device-online · `0b291f3` event-entitet · `e864f40` siren/keypad · `3b22fba` gateway-extras
 
 ---
 
