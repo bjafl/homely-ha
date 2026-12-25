@@ -1,5 +1,7 @@
 """Data structures and validation for Homely API interaction."""
 
+import logging
+import re
 from datetime import UTC, datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Annotated, Any, Literal
@@ -7,30 +9,117 @@ from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter
 
+_LOGGER = logging.getLogger(__name__)
+
 # Custom types
 type StateValue = bool | int | float | str
 
 
 class AlarmState(StrEnum):
-    """Possible alarm states for Homely system."""
+    """Possible alarm states for Homely system.
+
+    Values are grounded in captured app-API (api.homely.no) traffic and the
+    documented SDK API (sdk.iotiliti.cloud). Arming (exit-delay) states use the
+    ARM_*_PENDING family; entry-delay states use the ALARM_*_PENDING family.
+    """
 
     DISARMED = "DISARMED"
     ARMED_AWAY = "ARMED_AWAY"
     ARMED_NIGHT = "ARMED_NIGHT"
-    # ARMED_PARTLY = "ARMED_PARTLY"
     ARMED_STAY = "ARMED_STAY"
+    # SDK API alias for stay/home mode — kept so either API value is accepted.
+    ARMED_PARTLY = "ARMED_PARTLY"
     BREACHED = "BREACHED"
+    # App API (api.homely.no) arming/exit-delay states
+    ARM_PENDING = "ARM_PENDING"
+    ARM_NIGHT_PENDING = "ARM_NIGHT_PENDING"
+    ARM_STAY_PENDING = "ARM_STAY_PENDING"
+    # Entry-delay states (alarm pending before breach)
     ALARM_PENDING = "ALARM_PENDING"
     ALARM_STAY_PENDING = "ALARM_STAY_PENDING"
+    # SDK API legacy arming states — kept for compatibility
     ARMED_NIGHT_PENDING = "ARMED_NIGHT_PENDING"
     ARMED_AWAY_PENDING = "ARMED_AWAY_PENDING"
+    # Fallback for any value not yet known to this integration.
+    UNKNOWN = "UNKNOWN"
+
+    @classmethod
+    def _missing_(cls, value: object) -> "AlarmState":
+        """Best-effort map an unrecognized state instead of raising.
+
+        A streamed alarm state must never crash or silently drop the update.
+        Unknown values are surfaced (with a warning) and classified by pattern
+        so a future Homely state still yields a sensible HA state:
+          ALARM*PENDING -> entry delay   (ALARM_PENDING)
+          ARM*PENDING   -> arming/exit   (ARM_PENDING)
+          otherwise     -> UNKNOWN
+        An unknown state is never reported as armed, since that would be a false
+        promise if it turned out to be e.g. UNARMED or ARMED_FAILED.
+        """
+        text = str(value).upper()
+        if text in cls.__members__:
+            return cls[text]
+        if re.match(r"ALARM.*PENDING", text):
+            guess = cls.ALARM_PENDING
+        elif re.match(r"ARM.*PENDING", text):
+            guess = cls.ARM_PENDING
+        else:
+            guess = cls.UNKNOWN
+        _LOGGER.warning(
+            "Unknown Homely alarm state %r — best-effort mapping to %s. "
+            "Please report so it can be handled explicitly.",
+            value,
+            guess.value,
+        )
+        return guess
+
+
+class AlarmReaction(StrEnum):
+    """How a device reacts within an alarm profile it belongs to."""
+
+    NORMAL = "NORMAL"
+    ENTRY_EXIT = "ENTRY_EXIT"
+    FOLLOWER = "FOLLOWER"
+    UNKNOWN = "UNKNOWN"
+
+    @classmethod
+    def _missing_(cls, value: object) -> "AlarmReaction":
+        """Best-effort map an unrecognized reaction instead of raising."""
+        _LOGGER.warning(
+            "Unknown Homely alarm reaction %r — defaulting to UNKNOWN. "
+            "Please report so it can be handled explicitly.",
+            value,
+        )
+        return cls.UNKNOWN
 
 
 class UserRole(StrEnum):
-    """User roles at a Homely location."""
+    """User roles at a Homely location.
 
-    ADMIN = "ADMIN"
+    Values are grounded in captured app-API traffic (GET /locations/{id}/users,
+    2026-07-05): OWNER, ADMIN, and USER are all real, observed roles.
+    """
+
     OWNER = "OWNER"
+    ADMIN = "ADMIN"
+    USER = "USER"
+    # Fallback for any value not yet known to this integration (e.g. a
+    # possible future GUEST role — GET /guest-users exists but was never
+    # observed populated).
+    UNKNOWN = "UNKNOWN"
+
+    @classmethod
+    def _missing_(cls, value: object) -> "UserRole":
+        """Best-effort map an unrecognized role instead of raising.
+
+        A user role must never crash location parsing or login.
+        """
+        _LOGGER.warning(
+            "Unknown Homely user role %r — defaulting to UNKNOWN. "
+            "Please report so it can be handled explicitly.",
+            value,
+        )
+        return cls.UNKNOWN
 
 
 # Authentication Models
@@ -51,8 +140,8 @@ class TokenResponse(BaseModel):
     access_token: Annotated[str, Field(description="Access token for API requests")]
     expires_in: Annotated[int, Field(description="Token expiration time in seconds")]
     refresh_expires_in: Annotated[
-        int, Field(description="Refresh token expiration time in seconds")
-    ]
+        int | None, Field(description="Refresh token expiration time in seconds")
+    ] = None
     refresh_token: Annotated[
         str, Field(description="Refresh token for obtaining new access tokens")
     ]
@@ -79,8 +168,8 @@ class Location(BaseModel):
         BeforeValidator(lambda v: v.upper()),
     ]
     user_id: Annotated[
-        UUID, Field(alias="userId", description="Unique ID for the user")
-    ]
+        UUID | None, Field(alias="userId", description="Unique ID for the user")
+    ] = None
     location_id: Annotated[
         UUID, Field(alias="locationId", description="Unique ID for the location")
     ]
@@ -150,6 +239,11 @@ class DiagnosticStates(BaseModel):
     network_link_address: Annotated[
         SensorState[str] | None, Field(alias="networklinkaddress")
     ] = None
+    signal_strength: Annotated[
+        SensorState[int] | None, Field(alias="signalStrength")
+    ] = None
+    online: SensorState[bool] | None = None
+    tamper: SensorState[bool] | None = None
 
 
 class MeteringStates(BaseModel):
@@ -203,6 +297,7 @@ class FeatureName(StrEnum):
     DIAGNOSTIC = "diagnostic"
     METERING = "metering"
     THERMOSTAT = "thermostat"
+    SIREN = "siren"
 
 
 class AlarmFeature(BaseModel):
@@ -241,6 +336,38 @@ class ThermostatFeature(BaseModel):
     states: ThermostatStates
 
 
+class SirenStates(BaseModel):
+    """Collection of siren states."""
+
+    model_config = ConfigDict(extra="allow")
+
+    alarm: SensorState[bool] | None = None
+    acmains: SensorState[bool] | None = None
+    battery: SensorState[bool] | None = None
+    tamper: SensorState[bool] | None = None
+
+
+class SirenFeature(BaseModel):
+    """Siren feature container."""
+
+    states: SirenStates
+
+
+class PanelStates(BaseModel):
+    """Collection of keypad/panel states."""
+
+    model_config = ConfigDict(extra="allow")
+
+    tamper: SensorState[bool] | None = None
+    battery: SensorState[bool] | None = None
+
+
+class PanelFeature(BaseModel):
+    """Keypad/panel feature container."""
+
+    states: PanelStates
+
+
 class DeviceFeatures(BaseModel):
     """Collection of all possible device features."""
 
@@ -250,6 +377,8 @@ class DeviceFeatures(BaseModel):
     diagnostic: DiagnosticFeature | None = None
     metering: MeteringFeature | None = None
     thermostat: ThermostatFeature | None = None
+    siren: SirenFeature | None = None
+    panel: PanelFeature | None = None
 
 
 # Device Models
@@ -274,31 +403,272 @@ class Device(BaseModel):
     model_name: Annotated[
         str | None, Field(alias="modelName", description="Model name")
     ] = None
+    # App API fields
+    location_id: Annotated[
+        UUID | None, Field(alias="locationId", description="Sub-location UUID")
+    ] = None
+    root_location_id: Annotated[
+        UUID | None, Field(alias="rootLocationId", description="Root location UUID")
+    ] = None
+    gateway_id: Annotated[
+        UUID | None, Field(alias="gatewayId", description="Gateway UUID")
+    ] = None
+    is_alarm_device: Annotated[
+        bool | None,
+        Field(
+            alias="isAlarmDevice", description="Whether the device is part of the alarm"
+        ),
+    ] = None
+    sensors_connected_device_type: Annotated[
+        str | None,
+        Field(
+            alias="sensorsConnectedDeviceType",
+            description="Door/window type for entry sensors; None for motion sensors",
+        ),
+    ] = None
+    model_vendor: Annotated[
+        str | None,
+        Field(alias="modelVendor", description="Manufacturer name reported by the API"),
+    ] = None
+    device_type: Annotated[
+        str | None,
+        Field(alias="deviceType", description="Connectivity type, e.g. ZIGBEE"),
+    ] = None
+    alarm_profile_away: Annotated[
+        bool | None,
+        Field(
+            alias="alarmProfileAway",
+            description="Whether this device is armed in Away mode",
+        ),
+    ] = None
+    alarm_profile_night: Annotated[
+        bool | None,
+        Field(
+            alias="alarmProfileNight",
+            description="Whether this device is armed in Night mode",
+        ),
+    ] = None
+    alarm_profile_stay: Annotated[
+        bool | None,
+        Field(
+            alias="alarmProfileStay",
+            description="Whether this device is armed in Stay mode",
+        ),
+    ] = None
+    alarm_reaction_away: Annotated[
+        AlarmReaction | None,
+        Field(
+            alias="alarmReactionAway",
+            description="Reaction type for this device in Away mode",
+        ),
+    ] = None
+    alarm_reaction_night: Annotated[
+        AlarmReaction | None,
+        Field(
+            alias="alarmReactionNight",
+            description="Reaction type for this device in Night mode",
+        ),
+    ] = None
+    alarm_reaction_stay: Annotated[
+        AlarmReaction | None,
+        Field(
+            alias="alarmReactionStay",
+            description="Reaction type for this device in Stay mode",
+        ),
+    ] = None
     features: DeviceFeatures
 
 
-# Home API Response Model
+# Gateway (hjemmesentral) Models
+class GatewayPowerStates(BaseModel):
+    """Power/battery states reported by the gateway."""
+
+    model_config = ConfigDict(extra="allow")
+
+    ac_power: Annotated[SensorState[bool] | None, Field(alias="acPower")] = None
+    battery_percent: Annotated[
+        SensorState[int] | None, Field(alias="batteryPercent")
+    ] = None
+    battery_low: Annotated[SensorState[bool] | None, Field(alias="batteryLow")] = None
+    battery_voltage: Annotated[
+        SensorState[float] | None, Field(alias="batteryVoltage")
+    ] = None
+    power_source_voltage: Annotated[
+        SensorState[float] | None, Field(alias="powerSourceVoltage")
+    ] = None
+
+
+class GatewayConnectionStates(BaseModel):
+    """Connectivity states reported by the gateway."""
+
+    model_config = ConfigDict(extra="allow")
+
+    source: SensorState[str] | None = None
+
+
+class GatewayStatusStates(BaseModel):
+    """Firmware/status states reported by the gateway."""
+
+    model_config = ConfigDict(extra="allow")
+
+    firmware_version: Annotated[
+        SensorState[str] | None, Field(alias="firmwareVersion")
+    ] = None
+    firmware_target_version: Annotated[
+        SensorState[str] | None, Field(alias="firmwareTargetVersion")
+    ] = None
+
+
+class GatewayPowerFeature(BaseModel):
+    """Gateway power feature container."""
+
+    states: GatewayPowerStates
+
+
+class GatewayConnectionFeature(BaseModel):
+    """Gateway connection feature container."""
+
+    states: GatewayConnectionStates
+
+
+class GatewayStatusFeature(BaseModel):
+    """Gateway status feature container."""
+
+    states: GatewayStatusStates
+
+
+class GatewayFeatures(BaseModel):
+    """Collection of gateway telemetry features."""
+
+    model_config = ConfigDict(extra="allow")
+
+    power: GatewayPowerFeature | None = None
+    connection: GatewayConnectionFeature | None = None
+    status: GatewayStatusFeature | None = None
+
+
+class ExitEntryProfileSettings(BaseModel):
+    """Countdown + arming-sound config for one alarm profile (Away/Night/Stay)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    entry_time: Annotated[int | None, Field(alias="entryTime")] = None
+    entry_sound_time: Annotated[int | None, Field(alias="entrySoundTime")] = None
+    exit_time: Annotated[int | None, Field(alias="exitTime")] = None
+    exit_sound_time: Annotated[int | None, Field(alias="exitSoundTime")] = None
+    squawk_level: Annotated[str | None, Field(alias="squawkLevel")] = None
+
+
+class ExitEntrySettings(BaseModel):
+    """Per-mode countdown/sound config + siren levels (`gateway.exitEntrySettings`)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    alarm_profile_away: Annotated[
+        ExitEntryProfileSettings | None, Field(alias="alarmProfileAway")
+    ] = None
+    alarm_profile_night: Annotated[
+        ExitEntryProfileSettings | None, Field(alias="alarmProfileNight")
+    ] = None
+    alarm_profile_stay: Annotated[
+        ExitEntryProfileSettings | None, Field(alias="alarmProfileStay")
+    ] = None
+    siren_level_stay_delay: Annotated[
+        str | None, Field(alias="sirenLevelStayDelay")
+    ] = None
+    siren_level_entry_exit: Annotated[
+        str | None, Field(alias="sirenLevelEntryExit")
+    ] = None
+    siren_level_night_delay: Annotated[
+        str | None, Field(alias="sirenLevelNightDelay")
+    ] = None
+    siren_level_alarm: Annotated[str | None, Field(alias="sirenLevelAlarm")] = None
+
+
+class Gateway(BaseModel):
+    """Homely gateway (hjemmesentral) with telemetry features."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: UUID
+    serial_number: Annotated[str | None, Field(alias="serialNumber")] = None
+    model_id: Annotated[UUID | None, Field(alias="modelId")] = None
+    online: bool = True
+    features: GatewayFeatures | None = None
+    exit_entry_settings: Annotated[
+        ExitEntrySettings | None, Field(alias="exitEntrySettings")
+    ] = None
+
+
+# Gateway extras — fetched on a slow cadence (networks + history log)
+class GatewayGsm(BaseModel):
+    """Mobile network status of the gateway."""
+
+    model_config = ConfigDict(extra="allow")
+
+    state: str | None = None
+    signal_strength: Annotated[str | None, Field(alias="signalStrength")] = None
+    network_operator_name: Annotated[str | None, Field(alias="networkOperatorName")] = (
+        None
+    )
+
+
+class GatewayWifi(BaseModel):
+    """Wi-Fi status of the gateway."""
+
+    model_config = ConfigDict(extra="allow")
+
+    name: str | None = None
+    connected: bool | None = None
+
+
+class GatewayNetworks(BaseModel):
+    """Connectivity details of the gateway."""
+
+    model_config = ConfigDict(extra="allow")
+
+    connection_source: Annotated[str | None, Field(alias="connectionSource")] = None
+    wifi_network: Annotated[GatewayWifi | None, Field(alias="wifiNetwork")] = None
+    gsm: GatewayGsm | None = None
+
+
+class GatewayLogEntry(BaseModel):
+    """Entry in the history log of the gateway."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: int
+    status: str
+    type: str
+
+
+_SEEN_LOG_STATUSES = frozenset({"read", "acknowledged"})
+
+
+def count_unread_log_entries(entries: list[GatewayLogEntry]) -> int:
+    """Count the entries that nobody has read or acknowledged."""
+    return sum(1 for e in entries if e.status not in _SEEN_LOG_STATUSES)
+
+
+# Home API Response Model — normalised from the nested app-API response
 class HomeResponse(BaseModel):
     """Complete home state from Homely API."""
 
-    location_id: Annotated[
-        UUID, Field(alias="locationId", description="Unique ID for the location")
-    ]
-    gateway_serial: Annotated[str | None, Field(alias="gatewayserial")] = None
-    name: Annotated[str | None, Field(description="Name of the location")] = None
+    model_config = ConfigDict(populate_by_name=True)
+
+    location_id: UUID
+    name: str | None = None
+    gateway_serial: str | None = None
+    gateway: Gateway | None = None
+    remaining_pin_attempts: Annotated[
+        int | None, Field(alias="remainingPinAttempts")
+    ] = None
     alarm_state: Annotated[
-        AlarmState,
-        Field(alias="alarmState", description="Current alarm state"),
-        BeforeValidator(lambda v: v.upper()),
-    ]
-    user_role: Annotated[
-        UserRole,
-        Field(alias="userRoleAtLocation", description="User role at the location"),
-        BeforeValidator(lambda v: v.upper()),
-    ]
-    devices: Annotated[
-        list[Device], Field(description="List of devices in the location")
-    ]
+        AlarmState | None,
+        BeforeValidator(lambda v: v.upper() if isinstance(v, str) else v),
+    ] = None
+    user_role: UserRole | None = None
+    devices: list[Device]
 
 
 # Error Response Models
@@ -386,6 +756,8 @@ class WsEventType(StrEnum):
 
     DEVICE_STATE_CHANGED = "device-state-changed"
     ALARM_STATE_CHANGED = "alarm-state-changed"
+    DEVICE_ALARM_TRIGGERED = "device-alarm-triggered"
+    DEVICE_ALARM_RESTORE = "device-alarm-restore"
 
 
 class AlarmStateName(StrEnum):
@@ -417,6 +789,9 @@ class DiagnosticStateName(StrEnum):
 
     NETWORK_LINK_STRENGTH = "networklinkstrength"
     NETWORK_LINK_ADDRESS = "networklinkaddress"
+    SIGNAL_STRENGTH = "signalStrength"
+    ONLINE = "online"
+    TAMPER = "tamper"
 
 
 class MeteringStateName(StrEnum):
@@ -492,6 +867,17 @@ class WsAlarmChangeData(BaseModel):
     event_id: Annotated[int | str | None, Field(alias="eventId")] = None
 
 
+class WsDeviceAlarmData(BaseModel):
+    """WebSocket per-device alarm trigger/restore event data."""
+
+    model_config = ConfigDict(extra="allow")
+
+    alarm_type: Annotated[str, Field(alias="type")]
+    device_id: Annotated[UUID, Field(alias="deviceId")]
+    location_id: Annotated[UUID, Field(alias="locationId")]
+    event_time: Annotated[datetime | None, Field(alias="eventTime")] = None
+
+
 # TODO: unsure about the exact model here...
 class WsEventUnknown(BaseModel):
     """Unknown WebSocket event type."""
@@ -520,5 +906,31 @@ class WsAlarmChangeEvent(BaseModel):
     data: WsAlarmChangeData
 
 
-type WsEvent = WsDeviceChangeEvent | WsAlarmChangeEvent | WsEventUnknown
+class WsDeviceAlarmTriggeredEvent(BaseModel):
+    """WebSocket per-device alarm trigger event (e.g. BURGLARY)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    type: Literal[WsEventType.DEVICE_ALARM_TRIGGERED] = (
+        WsEventType.DEVICE_ALARM_TRIGGERED
+    )
+    data: WsDeviceAlarmData
+
+
+class WsDeviceAlarmRestoreEvent(BaseModel):
+    """WebSocket per-device alarm restore event (condition cleared)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    type: Literal[WsEventType.DEVICE_ALARM_RESTORE] = WsEventType.DEVICE_ALARM_RESTORE
+    data: WsDeviceAlarmData
+
+
+type WsEvent = (
+    WsDeviceChangeEvent
+    | WsAlarmChangeEvent
+    | WsDeviceAlarmTriggeredEvent
+    | WsDeviceAlarmRestoreEvent
+    | WsEventUnknown
+)
 WsEventAdapter: TypeAdapter[WsEvent] = TypeAdapter(WsEvent)

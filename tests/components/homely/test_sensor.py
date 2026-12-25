@@ -334,9 +334,12 @@ class TestHomelyAlarmStateSensor:
             (AlarmState.DISARMED, AlarmControlPanelState.DISARMED),
             (AlarmState.ARMED_AWAY, AlarmControlPanelState.ARMED_AWAY),
             (AlarmState.ARMED_STAY, AlarmControlPanelState.ARMED_HOME),
+            (AlarmState.ARMED_PARTLY, AlarmControlPanelState.ARMED_HOME),
             (AlarmState.ARMED_NIGHT, AlarmControlPanelState.ARMED_NIGHT),
             (AlarmState.BREACHED, AlarmControlPanelState.TRIGGERED),
+            (AlarmState.ARM_STAY_PENDING, AlarmControlPanelState.ARMING),
             (AlarmState.ALARM_PENDING, AlarmControlPanelState.PENDING),
+            (AlarmState.ALARM_STAY_PENDING, AlarmControlPanelState.PENDING),
         ]
 
         for homely_state, expected_ha_state in test_cases:
@@ -354,13 +357,15 @@ class TestHomelyAlarmStateSensor:
 
         test_cases = [
             (AlarmState.DISARMED, HomelyEntityIcons.ALARM_DISARMED),
-            (AlarmState.ARMED_STAY, HomelyEntityIcons.ALARM_ARMED_HOME),
+            (AlarmState.ARMED_PARTLY, HomelyEntityIcons.ALARM_ARMED_HOME),
             (AlarmState.ARMED_AWAY, HomelyEntityIcons.ALARM_ARMED_AWAY),
             (AlarmState.ARMED_NIGHT, HomelyEntityIcons.ALARM_ARMED_NIGHT),
             (AlarmState.BREACHED, HomelyEntityIcons.ALARM_TRIGGERED),
             (AlarmState.ALARM_PENDING, HomelyEntityIcons.ALARM_PENDING),
             (None, HomelyEntityIcons.ALARM_UNKNOWN),
-            (AlarmState.ALARM_STAY_PENDING, HomelyEntityIcons.ALARM_ARMING),
+            # Entry-delay (stay) -> PENDING -> pending icon
+            (AlarmState.ALARM_STAY_PENDING, HomelyEntityIcons.ALARM_PENDING),
+            (AlarmState.ARM_STAY_PENDING, HomelyEntityIcons.ALARM_ARMING),
         ]
 
         for alarm_state, expected_icon in test_cases:
@@ -435,6 +440,7 @@ class TestHomelySignalStrengthSensor:
         state_value = 85
         mock_state = create_mock_sensor_state(state_value, last_updated)
         mock_device_valid = MagicMock()
+        mock_device_valid.features.diagnostic.states.signal_strength = None
         mock_device_valid.features.diagnostic.states.network_link_strength = mock_state
         mock_device_valid.features.diagnostic.states.network_link_address = None
         mock_get_device_valid_state = MagicMock(return_value=mock_device_valid)
@@ -467,6 +473,7 @@ class TestHomelySignalStrengthSensor:
                     strength_value, datetime.now(tz=UTC)
                 )
                 mock_device_valid = MagicMock()
+                mock_device_valid.features.diagnostic.states.signal_strength = None
                 mock_device_valid.features.diagnostic.states.network_link_strength = (
                     mock_state
                 )

@@ -14,7 +14,12 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, UnitOfEnergy, UnitOfTemperature
+from homeassistant.const import (
+    EntityCategory,
+    UnitOfElectricPotential,
+    UnitOfEnergy,
+    UnitOfTemperature,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -22,12 +27,14 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from custom_components.homely.homely_api import HomelyHomeState
 
-from .coordinator import HomelyDataUpdateCoordinator
-from .base_sensor import HomelySensorBase, HomelySensorBaseAny
+from .alarm_control_panel import _ALARM_STATE_MAP as _PANEL_ALARM_STATE_MAP
+from .coordinator import GatewayExtrasCoordinator, HomelyDataUpdateCoordinator
+from .base_sensor import HomelyGatewayEntity, HomelySensorBase, HomelySensorBaseAny
 from .const import DOMAIN, HomelyEntityIcons
 from .models import (
     AlarmState,
     Device,
+    Gateway,
     MeteringStateName,
     SensorState,
 )
@@ -63,12 +70,78 @@ async def async_setup_entry(
                 HomelyAlarmStateSensor(coordinator, location_id, home_state),
             )
         )
+        if getattr(home_state, "remaining_pin_attempts", None) is not None:
+            entities.append(
+                cast(
+                    HomelySensorBaseAny,
+                    HomelyRemainingPinAttemptsSensor(
+                        coordinator, location_id, home_state
+                    ),
+                )
+            )
 
         for device in home_state.devices:
             dev_entities = create_entities_from_device(coordinator, location_id, device)
             entities.extend(dev_entities)
 
+        entities.extend(
+            cast(
+                list[HomelySensorBaseAny],
+                create_gateway_sensors(
+                    coordinator, location_id, getattr(home_state, "gateway", None)
+                ),
+            )
+        )
+
+        extras = coordinator.gateway_extras_coordinators.get(location_id)
+        gateway = getattr(home_state, "gateway", None)
+        if extras is not None and gateway is not None:
+            entities.extend(
+                cast(
+                    list[HomelySensorBaseAny],
+                    [
+                        HomelyGatewayGsmSignalSensor(
+                            extras, coordinator, location_id, gateway
+                        ),
+                        HomelyGatewayUnreadLogSensor(
+                            extras, coordinator, location_id, gateway
+                        ),
+                    ],
+                )
+            )
+
     async_add_entities(entities)
+
+
+def create_gateway_sensors(
+    coordinator: HomelyDataUpdateCoordinator,
+    location_id: str,
+    gateway: Gateway | None,
+) -> list[HomelyGatewaySensorBase]:
+    """Create numeric/enum sensors for the gateway (hjemmesentral) device."""
+    if gateway is None:
+        return []
+    entities: list[HomelyGatewaySensorBase] = []
+    power = gateway.features.power if gateway.features else None
+    if power is not None:
+        if power.states.battery_percent is not None:
+            entities.append(
+                HomelyGatewayBatterySensor(coordinator, location_id, gateway)
+            )
+        if power.states.battery_voltage is not None:
+            entities.append(
+                HomelyGatewayBatteryVoltageSensor(coordinator, location_id, gateway)
+            )
+        if power.states.power_source_voltage is not None:
+            entities.append(
+                HomelyGatewayPowerSourceVoltageSensor(coordinator, location_id, gateway)
+            )
+    connection = gateway.features.connection if gateway.features else None
+    if connection is not None and connection.states.source is not None:
+        entities.append(
+            HomelyGatewayConnectionSensor(coordinator, location_id, gateway)
+        )
+    return entities
 
 
 def create_entities_from_device(
@@ -81,7 +154,10 @@ def create_entities_from_device(
     if device.features.temperature is not None:
         entities.append(HomelyTemperatureSensor(coordinator, location_id, device))
     if (diagnostic := device.features.diagnostic) is not None:
-        if diagnostic.states.network_link_strength is not None:
+        if (
+            diagnostic.states.network_link_strength is not None
+            or diagnostic.states.signal_strength is not None
+        ):
             entities.append(
                 HomelySignalStrengthSensor(
                     coordinator,
@@ -172,17 +248,9 @@ class HomelyAlarmStateSensor(
 ):
     """Alarm state sensor for Homely gateway."""
 
-    _ALARM_STATE_MAP = {
-        AlarmState.DISARMED: AlarmControlPanelState.DISARMED,
-        AlarmState.ARMED_STAY: AlarmControlPanelState.ARMED_HOME,
-        AlarmState.ARMED_AWAY: AlarmControlPanelState.ARMED_AWAY,
-        AlarmState.ARMED_NIGHT: AlarmControlPanelState.ARMED_NIGHT,
-        AlarmState.ALARM_STAY_PENDING: AlarmControlPanelState.ARMING,
-        AlarmState.ARMED_NIGHT_PENDING: AlarmControlPanelState.ARMING,
-        AlarmState.ARMED_AWAY_PENDING: AlarmControlPanelState.ARMING,
-        AlarmState.BREACHED: AlarmControlPanelState.TRIGGERED,
-        AlarmState.ALARM_PENDING: AlarmControlPanelState.PENDING,
-    }  # TODO: verify mapping
+    # Canonical mapping lives in alarm_control_panel.py; imported here so the
+    # alarm-state sensor and the alarm panel can never drift apart.
+    _ALARM_STATE_MAP = _PANEL_ALARM_STATE_MAP
 
     def __init__(
         self,
@@ -334,14 +402,12 @@ class HomelySignalStrengthSensor(HomelySensorBase[int], SensorEntity):
         device = self._get_current_device_state()
         if not device or not device.features.diagnostic:
             return None
-        if (
-            state := device.features.diagnostic.states.network_link_strength
-        ) is not None:
+        diag = device.features.diagnostic.states
+        # App API uses signalStrength; SDK API uses networklinkstrength
+        state = diag.signal_strength or diag.network_link_strength
+        if state is not None:
             self.last_updated = state.last_updated
-        if (
-            network_link_address
-            := device.features.diagnostic.states.network_link_address
-        ) is not None:
+        if (network_link_address := diag.network_link_address) is not None:
             self.network_link_address = network_link_address.value
         return state
 
@@ -498,3 +564,265 @@ class HomelyThermostatSensor(HomelySensorBase[float], SensorEntity):
             if key not in ["local_temperature", "temperature"] and value is not None:
                 attrs[key] = value.value
         return attrs
+
+
+class HomelyGatewaySensorBase(HomelyGatewayEntity, SensorEntity):
+    """Base for numeric/enum sensors on the Homely gateway device."""
+
+
+class HomelyGatewayBatterySensor(HomelyGatewaySensorBase):
+    """Gateway backup battery level."""
+
+    def __init__(
+        self,
+        coordinator: HomelyDataUpdateCoordinator,
+        location_id: str,
+        gateway: Gateway,
+    ) -> None:
+        """Initialize the gateway battery sensor."""
+        super().__init__(coordinator, location_id, gateway)
+        self._attr_unique_id = f"{location_id}_gateway_battery"
+        self._attr_translation_key = "gateway_battery"
+        self._attr_device_class = SensorDeviceClass.BATTERY
+        self._attr_native_unit_of_measurement = "%"
+        self._attr_state_class = SensorStateClass.MEASUREMENT
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def native_value(self) -> int | None:
+        """Return the battery percentage."""
+        gw = self._gateway()
+        if not gw or not gw.features or not gw.features.power:
+            return None
+        state = gw.features.power.states.battery_percent
+        return state.value if state else None
+
+
+class HomelyGatewayBatteryVoltageSensor(HomelyGatewaySensorBase):
+    """Gateway backup battery voltage."""
+
+    def __init__(
+        self,
+        coordinator: HomelyDataUpdateCoordinator,
+        location_id: str,
+        gateway: Gateway,
+    ) -> None:
+        """Initialize the gateway battery voltage sensor."""
+        super().__init__(coordinator, location_id, gateway)
+        self._attr_unique_id = f"{location_id}_gateway_battery_voltage"
+        self._attr_translation_key = "gateway_battery_voltage"
+        self._attr_device_class = SensorDeviceClass.VOLTAGE
+        self._attr_native_unit_of_measurement = UnitOfElectricPotential.VOLT
+        self._attr_state_class = SensorStateClass.MEASUREMENT
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the battery voltage."""
+        gw = self._gateway()
+        if not gw or not gw.features or not gw.features.power:
+            return None
+        state = gw.features.power.states.battery_voltage
+        return state.value if state else None
+
+
+class HomelyGatewayPowerSourceVoltageSensor(HomelyGatewaySensorBase):
+    """Gateway mains power source voltage."""
+
+    def __init__(
+        self,
+        coordinator: HomelyDataUpdateCoordinator,
+        location_id: str,
+        gateway: Gateway,
+    ) -> None:
+        """Initialize the gateway power source voltage sensor."""
+        super().__init__(coordinator, location_id, gateway)
+        self._attr_unique_id = f"{location_id}_gateway_power_source_voltage"
+        self._attr_translation_key = "gateway_power_source_voltage"
+        self._attr_device_class = SensorDeviceClass.VOLTAGE
+        self._attr_native_unit_of_measurement = UnitOfElectricPotential.VOLT
+        self._attr_state_class = SensorStateClass.MEASUREMENT
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the power source voltage."""
+        gw = self._gateway()
+        if not gw or not gw.features or not gw.features.power:
+            return None
+        state = gw.features.power.states.power_source_voltage
+        return state.value if state else None
+
+
+class HomelyGatewayConnectionSensor(HomelyGatewaySensorBase):
+    """Gateway uplink connection source."""
+
+    def __init__(
+        self,
+        coordinator: HomelyDataUpdateCoordinator,
+        location_id: str,
+        gateway: Gateway,
+    ) -> None:
+        """Initialize the gateway connection source sensor."""
+        super().__init__(coordinator, location_id, gateway)
+        self._attr_unique_id = f"{location_id}_gateway_connection"
+        self._attr_translation_key = "gateway_connection"
+        self._attr_device_class = SensorDeviceClass.ENUM
+        self._attr_options = ["ethernet", "wifi", "gsm"]
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def native_value(self) -> str | None:
+        """Return the connection source."""
+        gw = self._gateway()
+        if not gw or not gw.features or not gw.features.connection:
+            return None
+        state = gw.features.connection.states.source
+        return state.value if state else None
+
+
+class HomelyRemainingPinAttemptsSensor(
+    CoordinatorEntity[HomelyDataUpdateCoordinator], SensorEntity
+):
+    """Remaining alarm PIN attempts before the system locks out disarming."""
+
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        coordinator: HomelyDataUpdateCoordinator,
+        location_id: str,
+        home_state: HomelyHomeState,
+    ) -> None:
+        """Initialize the remaining PIN attempts sensor."""
+        super().__init__(coordinator)
+        self._location_id = location_id
+        self._device_serial = home_state.gateway_serial
+        self._device_name = home_state.name
+        self._attr_unique_id = f"{location_id}_remaining_pin_attempts"
+        self._attr_translation_key = "remaining_pin_attempts"
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        self._attr_icon = "mdi:lock-alert"
+
+    @property
+    def device_info(self) -> dr.DeviceInfo:
+        """Attach to the gateway/alarm device."""
+        return dr.DeviceInfo(
+            identifiers={(DOMAIN, self._location_id)},
+            name=self._device_name,
+            model="Homely Alarm Gateway",
+            serial_number=self._device_serial,
+            manufacturer="Homely",
+        )
+
+    @property
+    def native_value(self) -> int | None:
+        """Return the number of remaining PIN attempts."""
+        home = self.coordinator.get_home_state(self._location_id)
+        return home.remaining_pin_attempts if home else None
+
+
+class HomelyGatewayExtrasEntity(
+    CoordinatorEntity["GatewayExtrasCoordinator"], SensorEntity
+):
+    """Base for sensors driven by the slow-poll GatewayExtrasCoordinator."""
+
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        extras_coordinator: GatewayExtrasCoordinator,
+        main_coordinator: HomelyDataUpdateCoordinator,
+        location_id: str,
+        gateway: Gateway,
+    ) -> None:
+        """Initialize the entity."""
+        super().__init__(extras_coordinator)
+        self._main_coordinator = main_coordinator
+        self._location_id = location_id
+        self._gateway_serial = gateway.serial_number
+
+    @property
+    def device_info(self) -> dr.DeviceInfo:
+        """Attach to the gateway device."""
+        firmware: str | None = None
+        home = self._main_coordinator.get_home_state(self._location_id)
+        gw = home.gateway if home else None
+        if gw and gw.features and gw.features.status:
+            state = gw.features.status.states.firmware_version
+            firmware = state.value if state else None
+        return dr.DeviceInfo(
+            identifiers={(DOMAIN, self._location_id)},
+            manufacturer="Homely",
+            model="Homely Alarm Gateway",
+            serial_number=self._gateway_serial,
+            sw_version=firmware,
+        )
+
+
+class HomelyGatewayGsmSignalSensor(HomelyGatewayExtrasEntity):
+    """GSM signal strength reported by the gateway."""
+
+    def __init__(
+        self,
+        extras_coordinator: GatewayExtrasCoordinator,
+        main_coordinator: HomelyDataUpdateCoordinator,
+        location_id: str,
+        gateway: Gateway,
+    ) -> None:
+        """Initialize the entity."""
+        super().__init__(extras_coordinator, main_coordinator, location_id, gateway)
+        self._attr_unique_id = f"{location_id}_gateway_gsm_signal"
+        self._attr_translation_key = "gateway_gsm_signal"
+        self._attr_device_class = SensorDeviceClass.ENUM
+        self._attr_options = [
+            "NO_CONNECTION",
+            "VERY_LOW",
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            "VERY_HIGH",
+        ]
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def native_value(self) -> str | None:
+        """Return the current value."""
+        data = self.coordinator.data
+        networks = data["networks"] if data else None
+        gsm = networks.gsm if networks else None
+        return gsm.signal_strength if gsm else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return additional state attributes."""
+        data = self.coordinator.data
+        networks = data["networks"] if data else None
+        gsm = networks.gsm if networks else None
+        if not gsm:
+            return None
+        return {"network_operator": gsm.network_operator_name}
+
+
+class HomelyGatewayUnreadLogSensor(HomelyGatewayExtrasEntity):
+    """Number of unread history-log entries on the gateway."""
+
+    def __init__(
+        self,
+        extras_coordinator: GatewayExtrasCoordinator,
+        main_coordinator: HomelyDataUpdateCoordinator,
+        location_id: str,
+        gateway: Gateway,
+    ) -> None:
+        """Initialize the entity."""
+        super().__init__(extras_coordinator, main_coordinator, location_id, gateway)
+        self._attr_unique_id = f"{location_id}_gateway_unread_log"
+        self._attr_translation_key = "gateway_unread_log"
+        self._attr_icon = "mdi:bell-badge"
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def native_value(self) -> int | None:
+        """Return the current value."""
+        data = self.coordinator.data
+        return data["unread_count"] if data else None

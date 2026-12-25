@@ -13,6 +13,7 @@ from custom_components.homely.binary_sensor import (
     HomelyBatteryDefectSensor,
     HomelyBatteryLowSensor,
     HomelyBinarySensorBase,
+    HomelyDeviceOnlineSensor,
     HomelyEnergyCheckSensor,
     HomelyEntrySensor,
     HomelyFloodSensor,
@@ -189,7 +190,8 @@ class TestCreateBinaryEntitiesFromDevice:
             mock_coordinator_basic, TEST_LOCATION_ID, mock_device
         )
 
-        assert len(entities) == 2
+        # online (connectivity) sensor is always created, plus the 2 battery ones
+        assert len(entities) == 3
         assert any(isinstance(e, HomelyBatteryLowSensor) for e in entities)
         assert any(isinstance(e, HomelyBatteryDefectSensor) for e in entities)
 
@@ -205,8 +207,9 @@ class TestCreateBinaryEntitiesFromDevice:
             mock_coordinator_basic, TEST_LOCATION_ID, mock_device
         )
 
-        assert len(entities) == 1
-        assert isinstance(entities[0], HomelyEnergyCheckSensor)
+        # online (connectivity) sensor is always created, plus the energy check
+        assert len(entities) == 2
+        assert any(isinstance(e, HomelyEnergyCheckSensor) for e in entities)
 
     def test_create_multiple_sensors(self, mock_coordinator_basic):
         """Test creating multiple sensors from one device."""
@@ -226,7 +229,7 @@ class TestCreateBinaryEntitiesFromDevice:
         assert any(isinstance(e, HomelyBatteryLowSensor) for e in entities)
 
     def test_create_no_sensors(self, mock_coordinator_basic):
-        """Test creating no sensors when device has no features."""
+        """A featureless device still gets the always-on connectivity sensor."""
         mock_device = create_mock_device()
         mock_device.features.alarm = None
         mock_device.features.battery = None
@@ -236,7 +239,8 @@ class TestCreateBinaryEntitiesFromDevice:
             mock_coordinator_basic, TEST_LOCATION_ID, mock_device
         )
 
-        assert len(entities) == 0
+        assert len(entities) == 1
+        assert isinstance(entities[0], HomelyDeviceOnlineSensor)
 
 
 class TestHomelyBinarySensorBase:
@@ -720,3 +724,43 @@ class TestHomelyEnergyCheckSensor:
         assert state.last_updated == last_updated
         mock_get_device_valid_state.assert_called_once()
         assert sensor.is_on is state_value
+
+
+class TestHomelyDeviceOnlineSensorAlarmAttributes:
+    """Alarm-profile/-reaction diagnostic attributes (2026-07 sniff)."""
+
+    def test_exposes_profile_and_reaction_attributes(
+        self, mock_device, mock_coordinator_basic
+    ):
+        from custom_components.homely.models import AlarmReaction
+
+        sensor = HomelyDeviceOnlineSensor(
+            mock_coordinator_basic, TEST_LOCATION_ID, mock_device
+        )
+        device_state = MagicMock()
+        device_state.alarm_profile_away = True
+        device_state.alarm_profile_night = False
+        device_state.alarm_profile_stay = True
+        device_state.alarm_reaction_away = AlarmReaction.ENTRY_EXIT
+        device_state.alarm_reaction_night = AlarmReaction.NORMAL
+        device_state.alarm_reaction_stay = AlarmReaction.FOLLOWER
+        sensor._get_current_device_state = MagicMock(return_value=device_state)
+
+        attrs = sensor.extra_state_attributes
+
+        assert attrs["alarm_profile_away"] is True
+        assert attrs["alarm_profile_night"] is False
+        assert attrs["alarm_profile_stay"] is True
+        assert attrs["alarm_reaction_away"] == "ENTRY_EXIT"
+        assert attrs["alarm_reaction_night"] == "NORMAL"
+        assert attrs["alarm_reaction_stay"] == "FOLLOWER"
+
+    def test_no_device_state_omits_alarm_attrs(
+        self, mock_device, mock_coordinator_basic
+    ):
+        sensor = HomelyDeviceOnlineSensor(
+            mock_coordinator_basic, TEST_LOCATION_ID, mock_device
+        )
+        sensor._get_current_device_state = MagicMock(return_value=None)
+        attrs = sensor.extra_state_attributes
+        assert "alarm_profile_away" not in attrs

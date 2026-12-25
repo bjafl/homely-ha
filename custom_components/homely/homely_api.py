@@ -3,27 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import urllib.parse
 from collections import defaultdict
 from collections.abc import Callable
 from typing import Any, Literal
 
 import aiohttp
-import socketio
-from aiohttp import ClientResponse, ClientSession
+from aiohttp import ClientResponse, ClientSession, ClientWebSocketResponse, WSMsgType
 from homeassistant.core import callback
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
-from socketio.exceptions import (
-    ConnectionError as SocketIOConnectionError,
-)
-from socketio.exceptions import (
-    DisconnectedError as SocketIODisconnectedError,
-)
 
 # import requests
 # from requests import Response as HTTPResponse
-from .const import HomelyUrls
+from .const import APP_API_CLIENT_ID, APP_API_CLIENT_SECRET, HomelyUrls
 from .exceptions import (
     HomelyAuthError,
     HomelyAuthExpiredError,
@@ -33,6 +28,7 @@ from .exceptions import (
     HomelyNetworkError,
     HomelyRateLimitError,
     HomelyRequestError,
+    HomelyServiceUnavailableError,
     HomelyStateUpdateLocationMismatchError,
     HomelyStateUpdateError,
     HomelyStateUpdateMissingTargetError,
@@ -42,19 +38,28 @@ from .exceptions import (
     HomelyWebSocketError,
 )
 from .models import (
+    AlarmState,
     APITokens,
     Device,
     Feature,
+    Gateway,
+    GatewayLogEntry,
+    GatewayNetworks,
     HomeResponse,
     Location,
     SensorState,
     TokenResponse,
     WsAlarmChangeData,
     WsAlarmChangeEvent,
+    WsDeviceAlarmData,
+    WsDeviceAlarmRestoreEvent,
+    WsDeviceAlarmTriggeredEvent,
     WsDeviceChangeData,
     WsDeviceChangeEvent,
     WsEvent,
     WsEventAdapter,
+    WsEventType,
+    WsEventUnknown,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -71,7 +76,11 @@ def get_field(obj: BaseModel | dict[str, Any], name: str) -> Any:
         return getattr(obj, name)
     obj_class = type(obj)
     field_name = next(
-        (name for name, field in obj_class.model_fields.items() if field.alias == name),
+        (
+            fname
+            for fname, field in obj_class.model_fields.items()
+            if field.alias == name
+        ),
         None,
     )
     if field_name:
@@ -95,6 +104,7 @@ class HomelyApi:
         self._auth: APITokens | None = None
         self._cached_credentials: dict[str, str] = {}
         self._client_session = client_session
+        self._token_lock = asyncio.Lock()
 
     @property
     def locations(self) -> list[Location] | None:
@@ -141,13 +151,23 @@ class HomelyApi:
         """Check if the access token is valid and refresh if needed."""
         if self.is_authenticated:
             return
-        if auto_refresh:
-            if self.is_reauth_token_valid:
-                await self.refresh_token()
-            else:
-                raise HomelyAuthError("Refresh token expired")
-        else:
+        if not auto_refresh:
             raise HomelyAuthError("Access token expired")
+        # A refresh token may only work once, so never refresh in parallel
+        async with self._token_lock:
+            if self.access_token:  # renewed while waiting for the lock
+                return
+            if self.is_reauth_token_valid:
+                try:
+                    await self.refresh_token()
+                    return
+                except HomelyAuthError as err:
+                    if not self._cached_credentials:
+                        raise
+                    self._logger.debug("Token refresh rejected, logging in: %s", err)
+            if not self._cached_credentials:
+                raise HomelyAuthExpiredError("Refresh token expired")
+            await self._login()
 
     async def _get_auth_header(self) -> dict[str, str]:
         """Get authorization header with valid token."""
@@ -156,7 +176,7 @@ class HomelyApi:
 
     async def _make_request(
         self,
-        request_type: Literal["get", "post"],
+        request_type: Literal["get", "post", "patch"],
         url: str,
         include_token: bool = False,
         **kwargs: Any,
@@ -170,6 +190,8 @@ class HomelyApi:
                     response = await self._client_session.get(url, **kwargs)
                 elif request_type == "post":
                     response = await self._client_session.post(url, **kwargs)
+                elif request_type == "patch":
+                    response = await self._client_session.patch(url, **kwargs)
                 else:
                     raise HomelyValueError(
                         f"Unexpected value for request_type: {request_type}"
@@ -192,6 +214,41 @@ class HomelyApi:
         except aiohttp.ClientError as e:
             raise HomelyNetworkError("Network error occurred") from e
 
+    async def _read_json(self, response: ClientResponse) -> Any:
+        """Read a JSON body. Anything else means the service is not healthy."""
+        try:
+            return await response.json()
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise HomelyServiceUnavailableError(
+                f"Homely did not return valid JSON (HTTP {response.status})"
+            ) from err
+
+    async def _read_error(self, response: ClientResponse) -> Any:
+        """Read the body of an error response, if there is a usable one."""
+        try:
+            return await self._read_json(response)
+        except HomelyServiceUnavailableError:
+            return {}
+
+    async def _read_tokens(self, response: ClientResponse, action: str) -> APITokens:
+        """Read tokens, telling rejected credentials from temporary failures."""
+        if response.status in (400, 401):
+            raise HomelyAuthRequestError(
+                f"{action} failed", await self._read_error(response)
+            )
+        if not response.ok:
+            raise HomelyServiceUnavailableError(
+                f"{action} failed (HTTP {response.status})"
+            )
+        data = await self._read_json(response)
+        try:
+            return APITokens.from_token_response(TokenResponse.model_validate(data))
+        except PydanticValidationError as err:
+            # Not chained: the validation error would print the tokens
+            raise HomelyValidationError(
+                f"Unexpected token response, {err.error_count()} invalid fields", {}
+            ) from None
+
     async def login(self, username: str, password: str) -> None:
         """Authenticate with Homely API using username and password."""
         self._cached_credentials = {"username": username, "password": password}
@@ -206,13 +263,15 @@ class HomelyApi:
         response = await self._make_request(
             request_type="post",
             url=HomelyUrls.AUTH_LOGIN,
-            json={"username": username, "password": password},
+            json={
+                "client_id": APP_API_CLIENT_ID,
+                "client_secret": APP_API_CLIENT_SECRET,
+                "grant_type": "password",
+                "username": username,
+                "password": password,
+            },
         )
-        data = await response.json()
-        if not response.ok:
-            raise HomelyAuthRequestError("Login failed", data)
-        token_response = TokenResponse(**data)
-        self._auth = APITokens.from_token_response(token_response)
+        self._auth = await self._read_tokens(response, "Login")
 
     async def refresh_token(self) -> None:
         """Refresh the access token using refresh token."""
@@ -223,13 +282,14 @@ class HomelyApi:
         response = await self._make_request(
             request_type="post",
             url=HomelyUrls.AUTH_REFRESH,
-            json={"refresh_token": self._auth.refresh_token},
+            json={
+                "client_id": APP_API_CLIENT_ID,
+                "client_secret": APP_API_CLIENT_SECRET,
+                "grant_type": "refresh_token",
+                "refresh_token": self._auth.refresh_token,
+            },
         )
-        data = await response.json()
-        if not response.ok:
-            raise HomelyAuthRequestError("Token refresh failed", data)
-        validated_data = TokenResponse(**data)
-        self._auth = APITokens.from_token_response(validated_data)
+        self._auth = await self._read_tokens(response, "Token refresh")
 
     async def get_locations(self) -> list[Location]:
         """Get all locations accessible to the user."""
@@ -237,13 +297,16 @@ class HomelyApi:
         response = await self._make_request(
             request_type="get", url=HomelyUrls.LOCATIONS, include_token=True
         )
-        data = await response.json()
         if not response.ok:
-            raise HomelyRequestError("Failed to get locations", data)
+            raise HomelyRequestError(
+                f"Failed to get locations (HTTP {response.status})",
+                await self._read_error(response),
+            )
+        data = await self._read_json(response)
         try:
-            locations = [Location(**loc) for loc in data]
+            locations = [Location.model_validate(loc) for loc in data]
             self._locations = {str(loc.location_id): loc for loc in locations}
-        except PydanticValidationError as e:
+        except (PydanticValidationError, TypeError) as e:
             raise HomelyValidationError("Failed to parse location data", data) from e
         return self.locations or []
 
@@ -253,21 +316,141 @@ class HomelyApi:
         return {str(loc.location_id): loc.name for loc in locations}
 
     async def get_home(self, location_id: str) -> HomeResponse:
-        """Get home status for a specific location."""
-        response = await self._make_request(
+        """Get home status for a specific location.
+
+        Combines /home/{id} (devices + gateway + location metadata) with
+        /alarm/state/{id} (alarm state), as the app API splits these across
+        two endpoints.
+        """
+        home_resp = await self._make_request(
             request_type="get",
             url=f"{HomelyUrls.HOME}/{location_id}",
             include_token=True,
         )
-        data = await response.json()
-        self._logger.debug("Json data from get_home response: %s", data)
-        if not response.ok:
-            raise HomelyRequestError("Failed to get home", data)
+        if not home_resp.ok:
+            raise HomelyRequestError(
+                f"Failed to get home (HTTP {home_resp.status})",
+                await self._read_error(home_resp),
+            )
+        home_data = await self._read_json(home_resp)
+        self._logger.debug("Json data from get_home response: %s", home_data)
+
+        alarm_state: str | None = None
         try:
-            home = HomeResponse(**data)
-        except PydanticValidationError as e:
-            raise HomelyValidationError("Failed to parse home response", data) from e
+            alarm_resp = await self._make_request(
+                request_type="get",
+                url=f"{HomelyUrls.ALARM_STATE}/{location_id}",
+                include_token=True,
+            )
+            if alarm_resp.ok:
+                alarm_data = await self._read_json(alarm_resp)
+                if isinstance(alarm_data, dict):
+                    alarm_state = alarm_data.get("state")
+            else:
+                self._logger.warning(
+                    "Alarm state unavailable for %s (HTTP %s)",
+                    location_id,
+                    alarm_resp.status,
+                )
+        except HomelyRateLimitError:
+            raise
+        except HomelyError as err:
+            self._logger.warning(
+                "Could not fetch alarm state for %s: %s", location_id, err
+            )
+
+        cached_location = self._locations.get(location_id)
+        try:
+            gateway_data = home_data.get("gateway")
+            home = HomeResponse(
+                location_id=home_data["location"]["id"],
+                name=home_data["location"].get("name"),
+                gateway_serial=(gateway_data or {}).get("serialNumber"),
+                gateway=Gateway.model_validate(gateway_data) if gateway_data else None,
+                remaining_pin_attempts=home_data.get("remainingPinAttempts"),
+                alarm_state=AlarmState(alarm_state) if alarm_state else None,
+                user_role=cached_location.role if cached_location else None,
+                devices=[
+                    Device.model_validate(d) for d in home_data.get("devices", [])
+                ],
+            )
+        except (PydanticValidationError, KeyError, TypeError) as e:
+            raise HomelyValidationError(
+                "Failed to parse home response", home_data
+            ) from e
         return home
+
+    async def arm_alarm(self, location_id: str, alarm_profile: str) -> None:
+        """Arm the alarm with the given profile (ARMED_AWAY / ARMED_NIGHT / ARMED_STAY)."""
+        response = await self._make_request(
+            request_type="post",
+            url=HomelyUrls.ALARM_ARM,
+            include_token=True,
+            json={"locationId": location_id, "alarmProfile": alarm_profile},
+        )
+        if not response.ok:
+            data = await self._read_error(response)
+            raise HomelyRequestError(f"Failed to arm alarm ({response.status})", data)
+
+    async def disarm_alarm(self, location_id: str, pin: str) -> None:
+        """Disarm the alarm with the user's PIN code."""
+        response = await self._make_request(
+            request_type="post",
+            url=HomelyUrls.ALARM_DISARM,
+            include_token=True,
+            json={"pin": pin, "locationId": location_id},
+        )
+        if not response.ok:
+            data = await self._read_error(response)
+            raise HomelyRequestError(
+                f"Failed to disarm alarm ({response.status})", data
+            )
+
+    async def get_gateway_networks(self, gateway_id: str) -> GatewayNetworks | None:
+        """Return connectivity detail for the gateway (GSM / Wi-Fi)."""
+        response = await self._make_request(
+            request_type="get",
+            url=f"{HomelyUrls.GATEWAYS}/{gateway_id}/networks",
+            include_token=True,
+        )
+        if not response.ok:
+            _LOGGER.warning("Gateway networks fetch failed (%s)", response.status)
+            return None
+        data = await self._read_json(response)
+        try:
+            return GatewayNetworks.model_validate(data)
+        except PydanticValidationError as e:
+            raise HomelyValidationError("Failed to parse gateway networks", {}) from e
+
+    async def get_gateway_log(self, gateway_id: str) -> list[GatewayLogEntry] | None:
+        """Return history-log entries for the gateway, or None if unavailable."""
+        response = await self._make_request(
+            request_type="get",
+            url=f"{HomelyUrls.GATEWAYS}/{gateway_id}/history-log",
+            include_token=True,
+        )
+        if not response.ok:
+            _LOGGER.warning("Gateway history-log fetch failed (%s)", response.status)
+            return None
+        data = await self._read_json(response)
+        try:
+            return [GatewayLogEntry.model_validate(e) for e in (data or [])]
+        except PydanticValidationError as e:
+            raise HomelyValidationError("Failed to parse gateway log", {}) from e
+
+    async def mark_gateway_log_read(self, gateway_id: str) -> None:
+        """Mark all gateway history-log entries as acknowledged."""
+        response = await self._make_request(
+            request_type="patch",
+            url=f"{HomelyUrls.GATEWAYS}/{gateway_id}/history-log",
+            include_token=True,
+            json={"acknowledgeAll": True},
+        )
+        if not response.ok:
+            data = await self._read_error(response)
+            raise HomelyRequestError(
+                f"Failed to mark gateway log as read ({response.status})", data
+            )
 
 
 class HomelyHomeState(HomeResponse):
@@ -275,6 +458,13 @@ class HomelyHomeState(HomeResponse):
 
     Extends HomeResponse with methods to update and handle Homely home state data.
     """
+
+    # Last alarm-state-changed event received over WebSocket (carries who/when).
+    last_alarm_event: WsAlarmChangeData | None = None
+    last_device_alarm_triggered: WsDeviceAlarmData | None = None
+    last_device_alarm_triggered_seq: int = 0
+    last_device_alarm_restored: WsDeviceAlarmData | None = None
+    last_device_alarm_restored_seq: int = 0
 
     @classmethod
     def from_ws_event(
@@ -286,7 +476,7 @@ class HomelyHomeState(HomeResponse):
         ignore_unhandled_event_types: bool = False,
     ) -> HomelyHomeState:
         """Create copy of HomelyHomeState and apply updates from a WebSocket event."""
-        new_state = previous_state.model_copy()
+        new_state = previous_state.model_copy(deep=True)
         new_state.update_state(
             event,
             ignore_missing_states=ignore_missing_states,
@@ -299,6 +489,18 @@ class HomelyHomeState(HomeResponse):
     def from_response(cls, response: HomeResponse) -> HomelyHomeState:
         """Create HomelyHomeState from HomeResponse."""
         return cls.model_validate(response.model_dump(by_alias=True))
+
+    def copy_events_from(self, previous: HomelyHomeState) -> None:
+        """Take over the event history, which only exists on the WebSocket.
+
+        The counters must never go backwards: the event entities compare them to
+        tell whether a device alarm is new.
+        """
+        self.last_alarm_event = previous.last_alarm_event
+        self.last_device_alarm_triggered = previous.last_device_alarm_triggered
+        self.last_device_alarm_triggered_seq = previous.last_device_alarm_triggered_seq
+        self.last_device_alarm_restored = previous.last_device_alarm_restored
+        self.last_device_alarm_restored_seq = previous.last_device_alarm_restored_seq
 
     def get_device(self, device_id: str) -> Device | None:
         """Get a device by its ID.
@@ -347,6 +549,10 @@ class HomelyHomeState(HomeResponse):
             )
         elif isinstance(event, WsAlarmChangeEvent):
             self._process_ws_alarm_state_update(event.data)
+        elif isinstance(event, WsDeviceAlarmTriggeredEvent):
+            self._process_ws_device_alarm_triggered(event.data)
+        elif isinstance(event, WsDeviceAlarmRestoreEvent):
+            self._process_ws_device_alarm_restore(event.data)
         else:
             if not ignore_unhandled_event_types:
                 raise HomelyStateUpdateError(
@@ -361,11 +567,12 @@ class HomelyHomeState(HomeResponse):
         ignore_outdated_values: bool = True,
     ) -> None:
         """Update device state based on device change event data."""
-        # Validate location ID
-        location_id = str(update_data.root_location_id)
-        if location_id != str(self.location_id):
+        # Only validate using rootLocationId; locationId may be a sub-location (room) UUID
+        if update_data.root_location_id is not None and str(
+            update_data.root_location_id
+        ) != str(self.location_id):
             raise HomelyStateUpdateLocationMismatchError(
-                f"Location ID {location_id} in update does not match"
+                f"Root location ID {update_data.root_location_id} in update does not match"
                 + f" location ID {self.location_id} of this home state"
             )
         # Find target state to update
@@ -409,10 +616,37 @@ class HomelyHomeState(HomeResponse):
                 + f" location ID {self.location_id} of this home state"
             )
         self.alarm_state = update_data.state
+        self.last_alarm_event = update_data
+
+    def _process_ws_device_alarm_triggered(
+        self, update_data: WsDeviceAlarmData
+    ) -> None:
+        """Record a per-device alarm trigger (e.g. BURGLARY) from the WS stream."""
+        location_id = str(update_data.location_id)
+        if location_id != str(self.location_id):
+            raise HomelyStateUpdateLocationMismatchError(
+                f"Location ID {location_id} in update does not match"
+                + f" location ID {self.location_id} of this home state"
+            )
+        self.last_device_alarm_triggered = update_data
+        self.last_device_alarm_triggered_seq += 1
+
+    def _process_ws_device_alarm_restore(self, update_data: WsDeviceAlarmData) -> None:
+        """Record a per-device alarm restore (condition cleared) from the WS stream."""
+        location_id = str(update_data.location_id)
+        if location_id != str(self.location_id):
+            raise HomelyStateUpdateLocationMismatchError(
+                f"Location ID {location_id} in update does not match"
+                + f" location ID {self.location_id} of this home state"
+            )
+        self.last_device_alarm_restored = update_data
+        self.last_device_alarm_restored_seq += 1
 
 
 class HomelyWebSocketClient:
-    """WebSocket client for Homely API real-time events."""
+    """EIO=3 / Socket.IO v2 WebSocket client for Homely app API."""
+
+    _WS_POLL_PATH = "/socket.io/"
 
     def __init__(
         self,
@@ -421,42 +655,22 @@ class HomelyWebSocketClient:
         logger: logging.Logger | None = None,
         **kwargs: Any,
     ) -> None:
-        """Initialize WebSocket client for Homely location.
-
-        Args:
-            api: An authenticated HomelyApi instance.
-            location_id: The ID of the location to connect to.
-            logger: Optional logger instance.
-            kwargs: Additional options:
-                - name: Optional name for the WebSocket client.
-                - max_reconnection_attempts: Max reconnection attempts (default 5).
-                - socketio_logger: Optional logger for Socket.IO.
-                - engineio_logger: Optional logger for Engine.IO.
-        """
+        """Initialize WebSocket client for a Homely location."""
         self._api = api
         self._location_id = location_id
         self._websocket_event_callbacks: dict[str, list[WebSocketEventHandler]] = (
             defaultdict(list)
         )
         self._should_disconnect = False
-        self._current_reconnection_attempt = 0
         self._logger = logger or _LOGGER
         self._name: str | None = kwargs.get("name", None)
-        self._max_reconnection_attempts = kwargs.get("max_reconnection_attempts", 5)
-        socketio_logger = kwargs.get("socketio_logger", None)
-        if not isinstance(socketio_logger, logging.Logger):
-            socketio_logger = logging.getLogger(
-                f"{self._logger.name}.socketio_{self.name}"
-            )
-        engineio_logger = kwargs.get("engineio_logger", None)
-        if not isinstance(engineio_logger, logging.Logger):
-            engineio_logger = logging.getLogger(
-                f"{self._logger.name}.engineio_{self.name}"
-            )
-        self._sio = socketio.AsyncClient(
-            logger=socketio_logger,
-            engineio_logger=engineio_logger,
-        )
+        self._ws: ClientWebSocketResponse | None = None
+        self._ping_interval: float = 25.0
+        self._ping_timeout: float = 5.0
+        # Upper bound on how long we wait for *any* inbound frame before
+        # treating the socket as dead. Derived from the server's advertised
+        # ping cadence in connect(); see _read_timeout there.
+        self._read_timeout: float = 60.0
 
     @property
     def name(self) -> str:
@@ -471,104 +685,158 @@ class HomelyWebSocketClient:
     @property
     def connected(self) -> bool:
         """Check if the WebSocket client is connected."""
-        return bool(self._sio and self._sio.connected)
+        return self._ws is not None and not self._ws.closed
 
     async def connect(self) -> None:
-        """Connect to WebSocket for real-time events."""
+        """Connect using EIO=3 (Socket.IO v2) direct WebSocket protocol."""
         try:
-            auth_header = await self._api._get_auth_header()
+            await self._api._get_auth_header()
             token = self._api.access_token
             if not token:
                 raise HomelyAuthError("HomelyApi failed to provide access token")
         except HomelyError as e:
-            self._logger.error(
-                f"WebSocket {self.name}: error getting auth from HomelyApi",
-                exc_info=True,
-            )
             raise HomelyWebSocketError(
                 "Failed to get authentication token for WebSocket"
             ) from e
 
         location_id = str(self._location_id)
-        url = f"{HomelyUrls.WEBSOCKET}?locationId={location_id}&token=Bearer%20{token}"
-        headers = {**auth_header, "locationId": location_id}
+        ws_base = (
+            HomelyUrls.WEBSOCKET.replace("https://", "wss://") + self._WS_POLL_PATH
+        )
 
-        self._setup_sio_events()
+        # Direct WebSocket — server auto-connects to namespace (no polling handshake)
+        qs = urllib.parse.urlencode(
+            {
+                "EIO": "3",
+                "transport": "websocket",
+                "locationId": location_id,
+                "token": f"Bearer {token}",
+            }
+        )
+        ws_url = f"{ws_base}?{qs}"
+
+        _connected = False
         try:
-            await self._sio.connect(url, headers=headers)
-            if not self._sio.connected:
-                self._logger.error(
-                    f"WebSocket {self.name}: failed connection check after connect."
+            async with asyncio.timeout(15):
+                self._ws = await self._api._client_session.ws_connect(
+                    ws_url,
+                    headers={
+                        "Origin": HomelyUrls.WEBSOCKET,
+                        "Authorization": f"Bearer {token}",
+                        "locationId": location_id,
+                    },
+                    autoping=False,
                 )
-                raise HomelyWebSocketError("Failed to connect to WebSocket")
-        except (SocketIOConnectionError, SocketIODisconnectedError) as e:
-            self._logger.error(
-                f"WebSocket {self.name}: connection error", exc_info=True
+
+            # EIO=3 open packet
+            eio_open = await asyncio.wait_for(self._ws.receive(), timeout=10)
+            if eio_open.type != WSMsgType.TEXT or not eio_open.data.startswith("0"):
+                raise HomelyWebSocketError(
+                    f"Expected EIO open packet, got: {eio_open.data!r}"
+                )
+            eio_data = json.loads(eio_open.data[1:])
+            self._ping_interval = eio_data.get("pingInterval", 25000) / 1000
+            self._ping_timeout = eio_data.get("pingTimeout", 5000) / 1000
+            # Tolerate one fully missed ping cycle before declaring the link
+            # dead, then clamp to a sane range so a bogus server value can't
+            # disable detection (too high) or cause flapping reconnects (too low).
+            self._read_timeout = min(
+                max(2 * self._ping_interval + self._ping_timeout, 30.0), 300.0
             )
-            raise HomelyWebSocketError("Failed to connect to WebSocket") from e
-        except ValueError as e:
-            self._logger.error(
-                f"WebSocket {self.name}: invalid connection parameters", exc_info=True
+
+            # Server auto-connects us to the namespace — wait for '40'
+            # Do NOT send our own '40'; sending it causes immediate server disconnect
+            ns_auto = await asyncio.wait_for(self._ws.receive(), timeout=10)
+            if not (ns_auto.type == WSMsgType.TEXT and ns_auto.data == "40"):
+                raise HomelyWebSocketError(
+                    f"Expected server namespace auto-connect '40', got: {ns_auto.data!r}"
+                )
+
+            # Authenticate within the namespace
+            auth_payload = json.dumps(
+                {"token": f"Bearer {token}", "locationId": location_id}
             )
-            raise HomelyWebSocketError("Invalid connection parameters") from e
-        except TimeoutError as e:
-            self._logger.error(
-                f"WebSocket {self.name}: connection timed out", exc_info=True
-            )
-            raise HomelyWebSocketError("WebSocket connection timed out") from e
+            await self._ws.send_str(f'42["authentication",{auth_payload}]')
+            auth_resp = await asyncio.wait_for(self._ws.receive(), timeout=10)
+            if auth_resp.type != WSMsgType.TEXT or not auth_resp.data.startswith("42"):
+                raise HomelyWebSocketError(
+                    f"Unexpected auth response: {auth_resp.data!r}"
+                )
+            rest = auth_resp.data[2:]
+            if rest and rest[0].isdigit():
+                bracket = rest.index("[")
+                rest = rest[bracket:]
+            auth_inner = json.loads(rest)
+            if not (auth_inner[0] == "authenticated" and auth_inner[1] == True):  # noqa: E712
+                raise HomelyWebSocketError(f"Authentication failed: {auth_resp.data!r}")
+            _connected = True
+
         except HomelyWebSocketError:
             raise
+        except TimeoutError as e:
+            raise HomelyWebSocketError("WebSocket connection timed out") from e
+        except aiohttp.ClientError as e:
+            raise HomelyWebSocketError("WebSocket connection error") from e
         except Exception as e:
-            self._logger.error(
-                f"WebSocket {self.name}: unexpected error during connect", exc_info=True
-            )
             raise HomelyWebSocketError(
-                "Unexpected error during WebSocket connect"
+                f"Unexpected error during WebSocket connect: {e}"
             ) from e
+        finally:
+            if not _connected and self._ws and not self._ws.closed:
+                await self._ws.close()
+                self._ws = None
 
-    async def _try_reconnect(self, timeout: int = 5) -> bool:
-        """Attempt to reconnect the WebSocket."""
-        if self._should_disconnect:
-            return False
-        self._current_reconnection_attempt += 1
-        if self._current_reconnection_attempt > self._max_reconnection_attempts:
-            self._should_disconnect = True
-            return False
-        self._logger.info(f"Trying to reconnect WebSocket {self.name}")
-        await asyncio.sleep(timeout)
-        await self.connect()
-        return True
+        self._logger.info(
+            "WebSocket %s: authenticated and connected (EIO=3)", self.name
+        )
+        self._handle_event("connect")
 
-    def _setup_sio_events(self) -> None:
-        """Set up Socket.IO event handlers."""
+    def _parse_sio_packet(self, raw: str) -> tuple[str | None, WsEvent | None]:
+        """Parse a Socket.IO event packet, return (ack_id, event).
 
-        @callback
-        @self._sio.event  # type: ignore[untyped-decorator]
-        def connect() -> None:
-            self._logger.info(f"WebSocket {self.name}: connected")
-            self._handle_event("connect")
+        App API format: 42<id>["message", {"type": "...", "eventData": {...}}]
+        """
+        try:
+            # Extract optional numeric ack ID between "42" and "["
+            rest = raw[2:]
+            ack_id: str | None = None
+            if rest and rest[0].isdigit():
+                bracket = rest.index("[")
+                ack_id = rest[:bracket]
+                rest = rest[bracket:]
+            payload: list[Any] = json.loads(rest)
+            event_name: str = payload[0]
+            inner: Any = payload[1] if len(payload) > 1 else {}
+        except (json.JSONDecodeError, IndexError, ValueError):
+            self._logger.warning("WebSocket %s: malformed event: %r", self.name, raw)
+            return None, None
 
-        @callback
-        @self._sio.event  # type: ignore[untyped-decorator]
-        def disconnect() -> None:
-            self._logger.info(f"WebSocket {self.name}: disconnected")
-            self._handle_event("disconnect")
+        # App API wraps events in a "message" envelope
+        if event_name == "message" and isinstance(inner, dict):
+            event_type = inner.get("type", "")
+            event_data = inner.get("eventData", {})
+        else:
+            event_type = event_name
+            event_data = inner
 
-        @callback
-        @self._sio.event  # type: ignore[untyped-decorator]
-        def event(data: dict[str, Any]) -> None:
-            self._logger.debug(
-                "Homely event received on websocket %s: %s", self.name, data
+        envelope = {"type": event_type, "data": event_data}
+        try:
+            event = WsEventAdapter.validate_python(envelope)
+        except PydanticValidationError:
+            event = WsEventUnknown(type=str(event_type), data={})
+        if isinstance(event, WsEventUnknown):
+            # A known type ends up here when its contents did not validate. Log the
+            # field names only, since the values can identify people.
+            known = event.type in set(WsEventType)
+            self._logger.log(
+                logging.WARNING if known else logging.DEBUG,
+                "WebSocket %s: %s event type %r (fields: %s)",
+                self.name,
+                "unexpected contents in" if known else "unrecognised",
+                event.type,
+                sorted(event_data) if isinstance(event_data, dict) else None,
             )
-            try:
-                ws_event = WsEventAdapter.validate_python(data)
-                self._handle_event("event", ws_event)
-            except PydanticValidationError:
-                self._logger.error(
-                    "Invalid WebSocket event data on websocket %s: %s",
-                    self.name,
-                    exc_info=True,
-                )
+        return ack_id, event
 
     def register_event_callback(
         self,
@@ -577,9 +845,6 @@ class HomelyWebSocketClient:
     ) -> None:
         """Register a callback for WebSocket events."""
         self._websocket_event_callbacks[event_type].append(callback)
-        self._logger.debug(
-            f"Registered callback for WebSocket {event_type} events at websocket {self.name}"
-        )
 
     def unregister_event_callback(
         self,
@@ -587,22 +852,10 @@ class HomelyWebSocketClient:
         event_type: Literal["event", "connect", "disconnect"] | None = None,
     ) -> None:
         """Unregister a specific callback for WebSocket events."""
-        selected_callbacks = [
-            cb
-            for ev_type, cbs in self._websocket_event_callbacks.items()
-            for cb in cbs
-            if not event_type or event_type == ev_type
-        ]
-        if callback in selected_callbacks:
-            if event_type is None:
-                for cbs in self._websocket_event_callbacks.values():
-                    if callback in cbs:
-                        cbs.remove(callback)
-            else:
-                self._websocket_event_callbacks[event_type].remove(callback)
-            self._logger.debug(
-                f"Unregistered callback {event_type or 'all'} events at websocket {self.name}"
-            )
+        for ev_type, cbs in self._websocket_event_callbacks.items():
+            if event_type is None or ev_type == event_type:
+                if callback in cbs:
+                    cbs.remove(callback)
 
     @callback
     def _handle_event(
@@ -610,44 +863,102 @@ class HomelyWebSocketClient:
         event_type: Literal["event", "connect", "disconnect"],
         event_data: WsEvent | None = None,
     ) -> None:
-        """Handle incoming WebSocket event and dispatch to registered callbacks."""
-        selected_callbacks = self._websocket_event_callbacks.get(event_type, [])
-        self._logger.debug(
-            f"Dispatching {len(selected_callbacks)} callbacks for {event_type} event at websocket {self.name}"
-        )
-        for event_callback in selected_callbacks:
+        """Dispatch a WebSocket event to all registered callbacks."""
+        for event_callback in self._websocket_event_callbacks.get(event_type, []):
             try:
-                if event_data and event_type == "event":
-                    event_callback(event_data)
-                else:
-                    event_callback(None)
+                event_callback(event_data if event_type == "event" else None)
             except Exception:
                 self._logger.error(
-                    f"Error in event callback for {event_type} at websocket {self.name}",
+                    "Error in %s callback on websocket %s",
+                    event_type,
+                    self.name,
                     exc_info=True,
                 )
 
     async def disconnect(self) -> None:
         """Disconnect the WebSocket."""
         self._should_disconnect = True
-        await self._sio.disconnect()
+        if self._ws and not self._ws.closed:
+            await self._ws.close()
 
     async def wait(self) -> None:
-        """Lock until WebSocket is disconnected."""
+        """Listen for events until disconnected."""
         if not self.connected:
-            raise HomelyWebSocketError("Websocket not connected")
-        while not self._should_disconnect:
-            try:
-                await self._sio.wait()
-            except (SocketIODisconnectedError, SocketIOConnectionError):
-                self._logger.error(
-                    "WebSocket disconnected while waiting for response", exc_info=True
-                )
-                await self._try_reconnect()
+            self._handle_event("disconnect")
+            return
 
-    def __del__(self) -> None:
-        """Best-effort cleanup warning."""
-        if self._sio and self._sio.connected:
-            self._logger.warning(
-                "WebSocket not properly closed. Use 'async with' or call disconnect() explicitly."
+        ping_task = asyncio.create_task(self._heartbeat_loop())
+        try:
+            assert self._ws is not None
+            while not self._should_disconnect:
+                # Bounded receive: a silently half-open socket (NAT idle-drop,
+                # server vanished without a CLOSE frame) delivers nothing and
+                # would otherwise block here forever, so the disconnect event
+                # below would never fire and no reconnect would be scheduled.
+                try:
+                    msg = await asyncio.wait_for(
+                        self._ws.receive(), timeout=self._read_timeout
+                    )
+                except TimeoutError:
+                    self._logger.warning(
+                        "WebSocket %s: no data within %.0fs — assuming dead connection",
+                        self.name,
+                        self._read_timeout,
+                    )
+                    break
+                if msg.type == WSMsgType.TEXT:
+                    data = msg.data
+                    if data == "2":  # EIO=3 server ping — must pong
+                        await self._ws.send_str("3")
+                    elif data == "3":  # EIO=3 pong (response to our ping)
+                        pass
+                    elif data == "41":  # Socket.IO namespace disconnect
+                        self._logger.warning(
+                            "WebSocket %s: server namespace disconnect", self.name
+                        )
+                        break
+                    elif data.startswith("42"):  # Socket.IO event
+                        ack_id, ws_event = self._parse_sio_packet(data)
+                        if ack_id:
+                            await self._ws.send_str(f"43{ack_id}[]")
+                        if ws_event:
+                            self._handle_event("event", ws_event)
+                elif msg.type in (
+                    WSMsgType.CLOSE,
+                    WSMsgType.CLOSING,
+                    WSMsgType.CLOSED,
+                    WSMsgType.ERROR,
+                ):
+                    self._logger.warning(
+                        "WebSocket %s: connection dropped (%s)", self.name, msg.type
+                    )
+                    break
+        except Exception:
+            self._logger.error(
+                "WebSocket %s: error in listen loop", self.name, exc_info=True
             )
+        finally:
+            ping_task.cancel()
+            if not self._should_disconnect:
+                # We exited without a deliberate disconnect() — the socket may
+                # still be half-open, so tear it down before reporting the drop.
+                if self._ws is not None and not self._ws.closed:
+                    try:
+                        await self._ws.close()
+                    except Exception:
+                        self._logger.debug(
+                            "WebSocket %s: error closing dropped socket",
+                            self.name,
+                            exc_info=True,
+                        )
+                self._handle_event("disconnect")
+
+    async def _heartbeat_loop(self) -> None:
+        """Send EIO=3 pings to keep the connection alive."""
+        while self.connected and not self._should_disconnect:
+            await asyncio.sleep(self._ping_interval)
+            if self.connected:
+                try:
+                    await self._ws.send_str("2")  # type: ignore[union-attr]
+                except Exception:
+                    break

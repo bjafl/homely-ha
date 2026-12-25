@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-import socketio
 from aiohttp import ClientResponse, ClientSession
 from homeassistant.const import CONF_LOCATION, CONF_PASSWORD, CONF_USERNAME
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -104,8 +103,16 @@ def mock_config_entry_no_locations():
 
 
 def create_mock_device_features() -> MagicMock:
-    """Create a mock device features."""
+    """Create a mock device features (all optional features default to None)."""
     features = MagicMock(spec=DeviceFeatures)
+    features.alarm = None
+    features.temperature = None
+    features.battery = None
+    features.diagnostic = None
+    features.metering = None
+    features.thermostat = None
+    features.siren = None
+    features.panel = None
     return features
 
 
@@ -128,6 +135,10 @@ def create_mock_device(
     device.location = location
     device.serial_number = serial_number
     device.online = online
+    device.is_alarm_device = None
+    device.sensors_connected_device_type = None
+    device.model_vendor = None
+    device.device_type = None
     device.features = create_mock_device_features()
     for key, value in kwargs.items():
         setattr(device, key, value)
@@ -179,7 +190,7 @@ def create_mock_alarm_sensor_device(
     alarm_feature.states = create_alarm_states(
         default_state_value=state_value, default_updated=last_updated
     )
-    mock_features = MagicMock(spec=DeviceFeatures)
+    mock_features = create_mock_device_features()
     mock_features.alarm = alarm_feature
     return create_mock_device(
         name=device_name,
@@ -273,6 +284,20 @@ def mock_home_response(mock_home_response_data) -> MagicMock:
 
 
 @pytest.fixture
+def mock_alarm_state_response_data() -> dict:
+    """Fixture for mock alarm state response data."""
+    path = Path(__file__).parent / "fixtures" / "alarm_state_response.json"
+    with path.open("r", encoding="utf-8") as file:
+        return json.load(file)
+
+
+@pytest.fixture
+def mock_alarm_state_response(mock_alarm_state_response_data) -> MagicMock:
+    """Fixture for a mock alarm state response."""
+    return create_mock_response(status=200, json_data=mock_alarm_state_response_data)
+
+
+@pytest.fixture
 def mock_simple_home_response_object(mock_device) -> HomeResponse:
     """Fixture for a simple home response object."""
     home = HomeResponse(**FAKE_HOME)
@@ -342,6 +367,7 @@ def mock_coordinator_basic(hass) -> MagicMock:
     coordinator = MagicMock(spec=HomelyDataUpdateCoordinator)
     coordinator.hass = hass
     coordinator.location_id = TEST_LOCATION_ID
+    coordinator.gateway_extras_coordinators = {}
     # coordinator.get_device_state = MagicMock()
     return coordinator
 
@@ -501,28 +527,14 @@ def patch_async_create_client_session(mock_session):
 
 
 @pytest.fixture
-def mock_sio():
-    """Fixture for a mock socketio client."""
-    sio = MagicMock(spec=socketio.AsyncClient)
-    sio.connect = AsyncMock()
-    sio.disconnect = AsyncMock()
-    sio.emit = AsyncMock()
-    sio.wait = AsyncMock()
-    sio.connected = False
-    return sio
-
-
-@pytest.fixture
-def mock_homely_websocket_client(mock_sio, api_logged_in_with_locations: HomelyApi):
+def mock_homely_websocket_client(api_logged_in_with_locations: HomelyApi):
     """Fixture for a mock HomelyWebSocketClient."""
-    ws_client = HomelyWebSocketClient(
+    return HomelyWebSocketClient(
         api_logged_in_with_locations,
         TEST_LOCATION_ID,
         logger=MagicMock(),
         name="MockClient",
     )
-    ws_client._sio = mock_sio
-    return ws_client
 
 
 @pytest.fixture

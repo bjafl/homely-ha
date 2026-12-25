@@ -2,7 +2,16 @@
 
 DOMAIN = "homely"
 
-FALLBACK_SCAN_INTERVAL = 30  # seconds
+# All values in seconds.
+# Polling interval without a WebSocket. Each poll makes two calls per location.
+FALLBACK_SCAN_INTERVAL = 120
+# Polling interval while WebSockets push the changes
+WS_ACTIVE_SCAN_INTERVAL = 30 * 60
+# How long the last known state is shown when it can no longer be confirmed
+STALE_DATA_TIMEOUT = 10 * 60
+# Back off for retry_after * factor when rate limited, but at least the minimum
+RATE_LIMIT_BACKOFF_FACTOR = 10
+RATE_LIMIT_MIN_BACKOFF = 120
 
 CONF_AVAILABLE_LOCATIONS = "available_locations"
 
@@ -11,16 +20,24 @@ STEP_PICK_LOCATIONS = "pick_locations"
 STEP_USER = "user"
 
 
+APP_API_CLIENT_ID = "account"
+# Extracted from the official Homely app — required for the OAuth2 password-grant flow
+APP_API_CLIENT_SECRET = "71fb00d6-ad04-43ca-96f4-fb797259da65"
+
+
 class HomelyUrls:
     """Homely API URLs."""
 
-    ORIGIN = "sdk.iotiliti.cloud"
-    BASE = f"https://{ORIGIN}/homely"
-    AUTH_LOGIN = f"{BASE}/oauth/token"
-    AUTH_REFRESH = f"{BASE}/oauth/refresh"
+    ORIGIN = "api.homely.no"
+    BASE = f"https://{ORIGIN}"
+    AUTH_LOGIN = f"{BASE}/oauth/v2/token"
+    AUTH_REFRESH = f"{BASE}/oauth/v2/refresh-token"
     LOCATIONS = f"{BASE}/locations"
     HOME = f"{BASE}/home"
-    # ALARM_STATE = f"{BASE}/alarm/state"
+    ALARM_STATE = f"{BASE}/alarm/state"
+    ALARM_ARM = f"{BASE}/alarm/arm"
+    ALARM_DISARM = f"{BASE}/alarm/disarm"
+    GATEWAYS = f"{BASE}/gateways"
     WEBSOCKET = f"https://{ORIGIN}"
 
 

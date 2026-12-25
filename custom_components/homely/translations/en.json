@@ -15,6 +15,13 @@
         "data": {
           "location": "Locations"
         }
+      },
+      "reauth_confirm": {
+        "title": "Log in to Homely again",
+        "description": "Homely no longer accepts the password for {username}. Enter the current password.",
+        "data": {
+          "password": "Password"
+        }
       }
     },
     "error": {
@@ -25,14 +32,15 @@
       "at_least_one_location": "Please select at least one location to monitor."
     },
     "abort": {
-      "already_configured": "This account is already configured. The selected locations have been updated.",
+      "already_configured": "This account is already configured. The password and the selected locations have been updated.",
       "no_locations": "No locations available for this account.",
-      "no_username": "Username is required to continue."
+      "no_username": "Username is required to continue.",
+      "reauth_successful": "The password has been updated."
     }
   },
   "options": {
     "step": {
-      "init": {
+      "pick_locations": {
         "title": "Homely Options",
         "description": "Configure which locations to monitor",
         "data": {
@@ -66,6 +74,30 @@
       },
       "energy_check": {
         "name": "Energy Check"
+      },
+      "gateway_ac_power": {
+        "name": "Mains Power"
+      },
+      "gateway_battery_low": {
+        "name": "Backup Battery Low"
+      },
+      "gateway_online": {
+        "name": "Connected"
+      },
+      "device_online": {
+        "name": "Connectivity"
+      },
+      "siren_acmains": {
+        "name": "Siren Mains Power"
+      },
+      "siren_tamper": {
+        "name": "Siren Tamper"
+      },
+      "siren_battery": {
+        "name": "Siren Battery"
+      },
+      "panel_tamper": {
+        "name": "Keypad Tamper"
       }
     },
     "sensor": {
@@ -89,7 +121,58 @@
       },
       "thermostat": {
         "name": "Thermostat"
+      },
+      "gateway_battery": {
+        "name": "Backup Battery"
+      },
+      "gateway_battery_voltage": {
+        "name": "Backup Battery Voltage"
+      },
+      "gateway_power_source_voltage": {
+        "name": "Power Source Voltage"
+      },
+      "gateway_connection": {
+        "name": "Connection"
+      },
+      "remaining_pin_attempts": {
+        "name": "Remaining PIN Attempts"
+      },
+      "gateway_gsm_signal": {
+        "name": "GSM Signal"
+      },
+      "gateway_unread_log": {
+        "name": "Unread Log Entries"
       }
+    },
+    "button": {
+      "gateway_extras_refresh": {
+        "name": "Update Gateway Info Now"
+      },
+      "gateway_mark_log_read": {
+        "name": "Mark Log as Read"
+      }
+    },
+    "event": {
+      "alarm_action": {
+        "name": "Alarm Action"
+      },
+      "device_alarm": {
+        "name": "Alarm Trigger"
+      }
+    }
+  },
+  "exceptions": {
+    "pin_required": {
+      "message": "Enter your Homely PIN to disarm the alarm."
+    },
+    "wrong_pin": {
+      "message": "Wrong PIN. The alarm was not disarmed. Attempts left: {attempts}."
+    },
+    "disarm_failed": {
+      "message": "The alarm was not disarmed: {error}"
+    },
+    "arm_failed": {
+      "message": "The alarm was not armed: {error}"
     }
   }
 }
