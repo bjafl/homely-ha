@@ -47,7 +47,5 @@ class TestDeviceOnlineSensor:
         device.features.alarm = None
         device.features.battery = None
         device.features.metering = None
-        entities = create_binary_entities_from_device(
-            MagicMock(), LOCATION_ID, device
-        )
+        entities = create_binary_entities_from_device(MagicMock(), LOCATION_ID, device)
         assert any(isinstance(e, HomelyDeviceOnlineSensor) for e in entities)

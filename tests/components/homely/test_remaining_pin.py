@@ -31,9 +31,7 @@ class TestRemainingPinAttemptsModel:
         assert home.remaining_pin_attempts == 3
 
     def test_absent_is_none(self):
-        home = HomeResponse.model_validate(
-            {"location_id": LOCATION_ID, "devices": []}
-        )
+        home = HomeResponse.model_validate({"location_id": LOCATION_ID, "devices": []})
         assert home.remaining_pin_attempts is None
 
 

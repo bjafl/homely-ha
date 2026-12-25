@@ -64,9 +64,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.error("Authentication failed: %s", err)
         raise ConfigEntryAuthFailed from err
     except HomelyRateLimitError as err:
-        _rate_limited_until = asyncio.get_event_loop().time() + max(120, err.retry_after * 10)
+        _rate_limited_until = asyncio.get_event_loop().time() + max(
+            120, err.retry_after * 10
+        )
         _LOGGER.warning("Rate limited during login: %s", err)
-        raise ConfigEntryNotReady(f"Homely API rate limited, retry after {err.retry_after}s") from err
+        raise ConfigEntryNotReady(
+            f"Homely API rate limited, retry after {err.retry_after}s"
+        ) from err
     except HomelyNetworkError as err:
         _LOGGER.error("Network error during setup: %s", err)
         raise ConfigEntryNotReady from err
@@ -89,9 +93,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
 
     except HomelyRateLimitError as err:
-        _rate_limited_until = asyncio.get_event_loop().time() + max(120, err.retry_after * 10)
+        _rate_limited_until = asyncio.get_event_loop().time() + max(
+            120, err.retry_after * 10
+        )
         _LOGGER.warning("Rate limited during location fetch: %s", err)
-        raise ConfigEntryNotReady(f"Homely API rate limited, retry after {err.retry_after}s") from err
+        raise ConfigEntryNotReady(
+            f"Homely API rate limited, retry after {err.retry_after}s"
+        ) from err
     except HomelyNetworkError as err:
         _LOGGER.error("Failed to fetch locations: %s", err)
         raise ConfigEntryNotReady from err
@@ -133,13 +141,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Create slow-poll gateway extras coordinators (1h interval) for each location
     for loc_id in valid_selected:
         home_state = coordinator.get_home_state(loc_id)
-        gateway_serial = getattr(home_state, "gateway_serial", None) if home_state else None
+        gateway_serial = (
+            getattr(home_state, "gateway_serial", None) if home_state else None
+        )
         if gateway_serial:
             extras = GatewayExtrasCoordinator(hass, api, gateway_serial, loc_id)
             try:
                 await extras.async_config_entry_first_refresh()
             except Exception as err:
-                _LOGGER.warning("Gateway extras first refresh failed for %s: %s", loc_id, err)
+                _LOGGER.warning(
+                    "Gateway extras first refresh failed for %s: %s", loc_id, err
+                )
             coordinator.gateway_extras_coordinators[loc_id] = extras
 
     # Store coordinator in hass data

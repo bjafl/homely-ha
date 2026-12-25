@@ -415,7 +415,9 @@ class Device(BaseModel):
     ] = None
     is_alarm_device: Annotated[
         bool | None,
-        Field(alias="isAlarmDevice", description="Whether the device is part of the alarm"),
+        Field(
+            alias="isAlarmDevice", description="Whether the device is part of the alarm"
+        ),
     ] = None
     sensors_connected_device_type: Annotated[
         str | None,
@@ -604,9 +606,9 @@ class GatewayGsm(BaseModel):
 
     state: str | None = None
     signal_strength: Annotated[str | None, Field(alias="signalStrength")] = None
-    network_operator_name: Annotated[
-        str | None, Field(alias="networkOperatorName")
-    ] = None
+    network_operator_name: Annotated[str | None, Field(alias="networkOperatorName")] = (
+        None
+    )
 
 
 class GatewayWifi(BaseModel):
@@ -619,9 +621,7 @@ class GatewayWifi(BaseModel):
 class GatewayNetworks(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    connection_source: Annotated[
-        str | None, Field(alias="connectionSource")
-    ] = None
+    connection_source: Annotated[str | None, Field(alias="connectionSource")] = None
     wifi_network: Annotated[GatewayWifi | None, Field(alias="wifiNetwork")] = None
     gsm: GatewayGsm | None = None
 

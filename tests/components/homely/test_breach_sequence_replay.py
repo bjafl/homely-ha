@@ -57,20 +57,28 @@ class TestRealBreachSequenceReplay:
         state = _initial_state()
 
         _, ev = client._parse_sio_packet(FRAME_ARM_STAY_PENDING)
-        state = HomelyHomeState.from_ws_event(state, ev, ignore_unhandled_event_types=True)
+        state = HomelyHomeState.from_ws_event(
+            state, ev, ignore_unhandled_event_types=True
+        )
         assert _ALARM_STATE_MAP[state.alarm_state] == AlarmControlPanelState.ARMING
 
         _, ev = client._parse_sio_packet(FRAME_ARMED_STAY)
-        state = HomelyHomeState.from_ws_event(state, ev, ignore_unhandled_event_types=True)
+        state = HomelyHomeState.from_ws_event(
+            state, ev, ignore_unhandled_event_types=True
+        )
         assert _ALARM_STATE_MAP[state.alarm_state] == AlarmControlPanelState.ARMED_HOME
 
         _, ev = client._parse_sio_packet(FRAME_BREACHED)
-        state = HomelyHomeState.from_ws_event(state, ev, ignore_unhandled_event_types=True)
+        state = HomelyHomeState.from_ws_event(
+            state, ev, ignore_unhandled_event_types=True
+        )
         assert _ALARM_STATE_MAP[state.alarm_state] == AlarmControlPanelState.TRIGGERED
         assert state.last_alarm_event.event_id == 2705
 
         _, ev = client._parse_sio_packet(FRAME_DISARMED)
-        state = HomelyHomeState.from_ws_event(state, ev, ignore_unhandled_event_types=True)
+        state = HomelyHomeState.from_ws_event(
+            state, ev, ignore_unhandled_event_types=True
+        )
         assert _ALARM_STATE_MAP[state.alarm_state] == AlarmControlPanelState.DISARMED
         assert state.last_alarm_event.user_name == "Test Brukerø"
 
@@ -79,7 +87,9 @@ class TestRealBreachSequenceReplay:
         state = _initial_state()
         for frame in (FRAME_ARM_STAY_PENDING, FRAME_ARMED_STAY):
             _, ev = client._parse_sio_packet(frame)
-            state = HomelyHomeState.from_ws_event(state, ev, ignore_unhandled_event_types=True)
+            state = HomelyHomeState.from_ws_event(
+                state, ev, ignore_unhandled_event_types=True
+            )
 
         coordinator = MagicMock()
         coordinator.get_home_state = MagicMock(return_value=state)
@@ -88,13 +98,17 @@ class TestRealBreachSequenceReplay:
         entity.async_write_ha_state = MagicMock()
 
         _, ev = client._parse_sio_packet(FRAME_BREACHED)
-        state = HomelyHomeState.from_ws_event(state, ev, ignore_unhandled_event_types=True)
+        state = HomelyHomeState.from_ws_event(
+            state, ev, ignore_unhandled_event_types=True
+        )
         coordinator.get_home_state.return_value = state
         entity._handle_coordinator_update()
         assert entity._trigger_event.call_args[0][0] == "triggered"
 
         _, ev = client._parse_sio_packet(FRAME_DISARMED)
-        state = HomelyHomeState.from_ws_event(state, ev, ignore_unhandled_event_types=True)
+        state = HomelyHomeState.from_ws_event(
+            state, ev, ignore_unhandled_event_types=True
+        )
         coordinator.get_home_state.return_value = state
         entity._handle_coordinator_update()
         assert entity._trigger_event.call_args[0][0] == "disarmed"

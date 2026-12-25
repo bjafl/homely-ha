@@ -14,14 +14,31 @@ GATEWAY_DATA = {
     "serialNumber": "0200000000000009",
     "features": {
         "connection": {
-            "states": {"source": {"value": "ethernet", "lastUpdated": "2025-01-01T17:32:23.826Z"}}
+            "states": {
+                "source": {
+                    "value": "ethernet",
+                    "lastUpdated": "2025-01-01T17:32:23.826Z",
+                }
+            }
         },
         "power": {
             "states": {
-                "batteryPercent": {"value": 100, "lastUpdated": "2025-01-01T00:07:48.804Z"},
-                "batteryVoltage": {"value": 4.1, "lastUpdated": "2025-01-01T00:07:48.804Z"},
-                "powerSourceVoltage": {"value": 9.1, "lastUpdated": "2025-01-01T00:07:48.804Z"},
-                "batteryLow": {"value": False, "lastUpdated": "2025-01-01T00:07:48.804Z"},
+                "batteryPercent": {
+                    "value": 100,
+                    "lastUpdated": "2025-01-01T00:07:48.804Z",
+                },
+                "batteryVoltage": {
+                    "value": 4.1,
+                    "lastUpdated": "2025-01-01T00:07:48.804Z",
+                },
+                "powerSourceVoltage": {
+                    "value": 9.1,
+                    "lastUpdated": "2025-01-01T00:07:48.804Z",
+                },
+                "batteryLow": {
+                    "value": False,
+                    "lastUpdated": "2025-01-01T00:07:48.804Z",
+                },
                 "acPower": {"value": True},
             }
         },

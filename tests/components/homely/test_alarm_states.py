@@ -74,7 +74,11 @@ class TestWsAlarmTolerantParsing:
 
     def test_arm_stay_pending_ws_state_parses(self):
         data = WsAlarmChangeData.model_validate(
-            {"locationId": TEST_LOCATION_ID, "state": "ARM_STAY_PENDING", "timestamp": TS}
+            {
+                "locationId": TEST_LOCATION_ID,
+                "state": "ARM_STAY_PENDING",
+                "timestamp": TS,
+            }
         )
         assert data.state is AlarmState.ARM_STAY_PENDING
 

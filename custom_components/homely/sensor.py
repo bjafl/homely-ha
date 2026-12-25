@@ -100,8 +100,12 @@ async def async_setup_entry(
                 cast(
                     list[HomelySensorBaseAny],
                     [
-                        HomelyGatewayGsmSignalSensor(extras, coordinator, location_id, gateway),
-                        HomelyGatewayUnreadLogSensor(extras, coordinator, location_id, gateway),
+                        HomelyGatewayGsmSignalSensor(
+                            extras, coordinator, location_id, gateway
+                        ),
+                        HomelyGatewayUnreadLogSensor(
+                            extras, coordinator, location_id, gateway
+                        ),
                     ],
                 )
             )
@@ -113,7 +117,7 @@ def create_gateway_sensors(
     coordinator: HomelyDataUpdateCoordinator,
     location_id: str,
     gateway: Gateway | None,
-) -> list["HomelyGatewaySensorBase"]:
+) -> list[HomelyGatewaySensorBase]:
     """Create numeric/enum sensors for the gateway (hjemmesentral) device."""
     if gateway is None:
         return []
@@ -130,13 +134,13 @@ def create_gateway_sensors(
             )
         if power.states.power_source_voltage is not None:
             entities.append(
-                HomelyGatewayPowerSourceVoltageSensor(
-                    coordinator, location_id, gateway
-                )
+                HomelyGatewayPowerSourceVoltageSensor(coordinator, location_id, gateway)
             )
     connection = gateway.features.connection if gateway.features else None
     if connection is not None and connection.states.source is not None:
-        entities.append(HomelyGatewayConnectionSensor(coordinator, location_id, gateway))
+        entities.append(
+            HomelyGatewayConnectionSensor(coordinator, location_id, gateway)
+        )
     return entities
 
 
@@ -718,14 +722,16 @@ class HomelyRemainingPinAttemptsSensor(
         return home.remaining_pin_attempts if home else None
 
 
-class HomelyGatewayExtrasEntity(CoordinatorEntity["GatewayExtrasCoordinator"], SensorEntity):
+class HomelyGatewayExtrasEntity(
+    CoordinatorEntity["GatewayExtrasCoordinator"], SensorEntity
+):
     """Base for sensors driven by the slow-poll GatewayExtrasCoordinator."""
 
     _attr_has_entity_name = True
 
     def __init__(
         self,
-        extras_coordinator: "GatewayExtrasCoordinator",
+        extras_coordinator: GatewayExtrasCoordinator,
         main_coordinator: HomelyDataUpdateCoordinator,
         location_id: str,
         gateway: Gateway,
@@ -757,7 +763,7 @@ class HomelyGatewayGsmSignalSensor(HomelyGatewayExtrasEntity):
 
     def __init__(
         self,
-        extras_coordinator: "GatewayExtrasCoordinator",
+        extras_coordinator: GatewayExtrasCoordinator,
         main_coordinator: HomelyDataUpdateCoordinator,
         location_id: str,
         gateway: Gateway,
@@ -767,7 +773,12 @@ class HomelyGatewayGsmSignalSensor(HomelyGatewayExtrasEntity):
         self._attr_translation_key = "gateway_gsm_signal"
         self._attr_device_class = SensorDeviceClass.ENUM
         self._attr_options = [
-            "NO_CONNECTION", "VERY_LOW", "LOW", "MEDIUM", "HIGH", "VERY_HIGH"
+            "NO_CONNECTION",
+            "VERY_LOW",
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            "VERY_HIGH",
         ]
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
@@ -795,7 +806,7 @@ class HomelyGatewayUnreadLogSensor(HomelyGatewayExtrasEntity):
 
     def __init__(
         self,
-        extras_coordinator: "GatewayExtrasCoordinator",
+        extras_coordinator: GatewayExtrasCoordinator,
         main_coordinator: HomelyDataUpdateCoordinator,
         location_id: str,
         gateway: Gateway,

@@ -70,7 +70,9 @@ class RefreshButton(CoordinatorEntity, ButtonEntity):
         await self.coordinator.async_request_refresh()
 
 
-class _GatewayExtrasButtonBase(CoordinatorEntity["GatewayExtrasCoordinator"], ButtonEntity):
+class _GatewayExtrasButtonBase(
+    CoordinatorEntity["GatewayExtrasCoordinator"], ButtonEntity
+):
     """Base for buttons that operate on gateway extras (slow-poll data)."""
 
     _attr_has_entity_name = True

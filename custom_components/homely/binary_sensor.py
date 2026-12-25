@@ -92,7 +92,9 @@ def create_gateway_binary_entities(
     power = gateway.features.power if gateway.features else None
     if power is not None:
         if power.states.ac_power is not None:
-            entities.append(HomelyGatewayAcPowerSensor(coordinator, location_id, gateway))
+            entities.append(
+                HomelyGatewayAcPowerSensor(coordinator, location_id, gateway)
+            )
         if power.states.battery_low is not None:
             entities.append(
                 HomelyGatewayBatteryLowSensor(coordinator, location_id, gateway)

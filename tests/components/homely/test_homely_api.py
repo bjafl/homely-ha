@@ -428,9 +428,7 @@ class TestHomelyWebSocketClient:
     def _make_client(self, api: HomelyApi) -> HomelyWebSocketClient:
         return HomelyWebSocketClient(api, TEST_LOCATION_ID, name="TestClient")
 
-    def _build_mock_ws(
-        self, auth_data: str = '42["authenticated",true]'
-    ) -> MagicMock:
+    def _build_mock_ws(self, auth_data: str = '42["authenticated",true]') -> MagicMock:
         """Build a mock WS with a valid EIO=3 handshake sequence."""
         mock_ws = MagicMock(spec=ClientWebSocketResponse)
         mock_ws.closed = False
@@ -476,7 +474,9 @@ class TestHomelyWebSocketClient:
         assert '"authentication"' in sent
         assert TEST_LOCATION_ID in sent
         # Verify WS URL contains required query params
-        ws_connect_url: str = api_logged_in_with_locations._client_session.ws_connect.call_args[0][0]
+        ws_connect_url: str = (
+            api_logged_in_with_locations._client_session.ws_connect.call_args[0][0]
+        )
         assert f"locationId={TEST_LOCATION_ID}" in ws_connect_url
         assert "EIO=3" in ws_connect_url
 
@@ -491,7 +491,9 @@ class TestHomelyWebSocketClient:
         )
         await ws_client.connect()  # must not raise
 
-    async def test_connect_api_auth_error(self, api_logged_in_with_locations: HomelyApi):
+    async def test_connect_api_auth_error(
+        self, api_logged_in_with_locations: HomelyApi
+    ):
         """HomelyAuthError during token fetch is wrapped as HomelyWebSocketError."""
         ws_client = self._make_client(api_logged_in_with_locations)
         api_logged_in_with_locations._get_auth_header = AsyncMock(
@@ -507,7 +509,9 @@ class TestHomelyWebSocketClient:
         ws_client = self._make_client(api_logged_in_with_locations)
         api_logged_in_with_locations._get_auth_header = AsyncMock(return_value={})
         with patch.object(
-            type(api_logged_in_with_locations), "access_token", new_callable=PropertyMock
+            type(api_logged_in_with_locations),
+            "access_token",
+            new_callable=PropertyMock,
         ) as mock_tok:
             mock_tok.return_value = None
             with pytest.raises(HomelyWebSocketError):
@@ -571,7 +575,10 @@ class TestHomelyWebSocketClient:
     ):
         """_parse_sio_packet strips numeric ack IDs and returns parsed events."""
         ws_client = self._make_client(api_logged_in_with_locations)
-        payload = ["message", {"type": "device-state-changed", "eventData": FAKE_WS_EVENT["data"]}]
+        payload = [
+            "message",
+            {"type": "device-state-changed", "eventData": FAKE_WS_EVENT["data"]},
+        ]
 
         # No ack ID
         raw_no_ack = "42" + json.dumps(payload)

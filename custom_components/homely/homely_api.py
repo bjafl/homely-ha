@@ -72,7 +72,11 @@ def get_field(obj: BaseModel | dict[str, Any], name: str) -> Any:
         return getattr(obj, name)
     obj_class = type(obj)
     field_name = next(
-        (fname for fname, field in obj_class.model_fields.items() if field.alias == name),
+        (
+            fname
+            for fname, field in obj_class.model_fields.items()
+            if field.alias == name
+        ),
         None,
     )
     if field_name:
@@ -299,12 +303,16 @@ class HomelyApi:
                 alarm_state = alarm_data.get("state")
             else:
                 self._logger.warning(
-                    "Alarm state unavailable for %s (HTTP %s)", location_id, alarm_resp.status
+                    "Alarm state unavailable for %s (HTTP %s)",
+                    location_id,
+                    alarm_resp.status,
                 )
         except HomelyRateLimitError:
             raise
         except HomelyError as err:
-            self._logger.warning("Could not fetch alarm state for %s: %s", location_id, err)
+            self._logger.warning(
+                "Could not fetch alarm state for %s: %s", location_id, err
+            )
 
         cached_location = self._locations.get(location_id)
         try:
@@ -317,12 +325,15 @@ class HomelyApi:
                 remaining_pin_attempts=home_data.get("remainingPinAttempts"),
                 alarm_state=alarm_state,
                 user_role=cached_location.role if cached_location else None,
-                devices=[Device.model_validate(d) for d in home_data.get("devices", [])],
+                devices=[
+                    Device.model_validate(d) for d in home_data.get("devices", [])
+                ],
             )
         except (PydanticValidationError, KeyError) as e:
-            raise HomelyValidationError("Failed to parse home response", home_data) from e
+            raise HomelyValidationError(
+                "Failed to parse home response", home_data
+            ) from e
         return home
-
 
     async def arm_alarm(self, location_id: str, alarm_profile: str) -> None:
         """Arm the alarm with the given profile (ARMED_AWAY / ARMED_NIGHT / ARMED_STAY)."""
@@ -337,9 +348,7 @@ class HomelyApi:
                 data = await response.json()
             except Exception:
                 data = {}
-            raise HomelyRequestError(
-                f"Failed to arm alarm ({response.status})", data
-            )
+            raise HomelyRequestError(f"Failed to arm alarm ({response.status})", data)
 
     async def disarm_alarm(self, location_id: str, pin: str) -> None:
         """Disarm the alarm with the user's PIN code."""
@@ -357,7 +366,6 @@ class HomelyApi:
             raise HomelyRequestError(
                 f"Failed to disarm alarm ({response.status})", data
             )
-
 
     async def get_gateway_networks(self, gateway_id: str) -> GatewayNetworks | None:
         """Return connectivity detail for the gateway (GSM / Wi-Fi)."""
@@ -505,7 +513,9 @@ class HomelyHomeState(HomeResponse):
     ) -> None:
         """Update device state based on device change event data."""
         # Only validate using rootLocationId; locationId may be a sub-location (room) UUID
-        if update_data.root_location_id is not None and str(update_data.root_location_id) != str(self.location_id):
+        if update_data.root_location_id is not None and str(
+            update_data.root_location_id
+        ) != str(self.location_id):
             raise HomelyStateUpdateLocationMismatchError(
                 f"Root location ID {update_data.root_location_id} in update does not match"
                 + f" location ID {self.location_id} of this home state"
@@ -635,15 +645,19 @@ class HomelyWebSocketClient:
             ) from e
 
         location_id = str(self._location_id)
-        ws_base = HomelyUrls.WEBSOCKET.replace("https://", "wss://") + self._WS_POLL_PATH
+        ws_base = (
+            HomelyUrls.WEBSOCKET.replace("https://", "wss://") + self._WS_POLL_PATH
+        )
 
         # Direct WebSocket — server auto-connects to namespace (no polling handshake)
-        qs = urllib.parse.urlencode({
-            "EIO": "3",
-            "transport": "websocket",
-            "locationId": location_id,
-            "token": f"Bearer {token}",
-        })
+        qs = urllib.parse.urlencode(
+            {
+                "EIO": "3",
+                "transport": "websocket",
+                "locationId": location_id,
+                "token": f"Bearer {token}",
+            }
+        )
         ws_url = f"{ws_base}?{qs}"
 
         _connected = False
@@ -699,9 +713,7 @@ class HomelyWebSocketClient:
                 rest = rest[bracket:]
             auth_inner = json.loads(rest)
             if not (auth_inner[0] == "authenticated" and auth_inner[1] == True):  # noqa: E712
-                raise HomelyWebSocketError(
-                    f"Authentication failed: {auth_resp.data!r}"
-                )
+                raise HomelyWebSocketError(f"Authentication failed: {auth_resp.data!r}")
             _connected = True
 
         except HomelyWebSocketError:
@@ -719,7 +731,9 @@ class HomelyWebSocketClient:
                 await self._ws.close()
                 self._ws = None
 
-        self._logger.info("WebSocket %s: authenticated and connected (EIO=3)", self.name)
+        self._logger.info(
+            "WebSocket %s: authenticated and connected (EIO=3)", self.name
+        )
         self._handle_event("connect")
 
     def _parse_sio_packet(self, raw: str) -> tuple[str | None, WsEvent | None]:
@@ -791,7 +805,9 @@ class HomelyWebSocketClient:
             except Exception:
                 self._logger.error(
                     "Error in %s callback on websocket %s",
-                    event_type, self.name, exc_info=True,
+                    event_type,
+                    self.name,
+                    exc_info=True,
                 )
 
     async def disconnect(self) -> None:
@@ -818,7 +834,7 @@ class HomelyWebSocketClient:
                     msg = await asyncio.wait_for(
                         self._ws.receive(), timeout=self._read_timeout
                     )
-                except (TimeoutError, asyncio.TimeoutError):
+                except TimeoutError:
                     self._logger.warning(
                         "WebSocket %s: no data within %.0fs — assuming dead connection",
                         self.name,

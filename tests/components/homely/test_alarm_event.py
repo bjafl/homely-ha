@@ -9,9 +9,7 @@ LOCATION_ID = "10000000-0000-4000-8000-000000000022"
 
 
 def _home_state(last_event=None):
-    home = HomelyHomeState.model_validate(
-        {"location_id": LOCATION_ID, "devices": []}
-    )
+    home = HomelyHomeState.model_validate({"location_id": LOCATION_ID, "devices": []})
     if last_event is not None:
         home.last_alarm_event = last_event
     return home

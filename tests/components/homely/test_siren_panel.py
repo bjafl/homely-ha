@@ -32,7 +32,11 @@ class TestSirenModel:
 class TestPanelModel:
     def test_panel_feature_parses(self):
         feats = DeviceFeatures.model_validate(
-            {"panel": {"states": {"tamper": {"value": False}, "battery": {"value": False}}}}
+            {
+                "panel": {
+                    "states": {"tamper": {"value": False}, "battery": {"value": False}}
+                }
+            }
         )
         assert feats.panel is not None
         assert feats.panel.states.tamper.value is False

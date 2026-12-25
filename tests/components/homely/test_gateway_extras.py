@@ -9,7 +9,6 @@ From homely_sniffs.json:
 
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
 
 from custom_components.homely.coordinator import GatewayExtrasCoordinator
 from custom_components.homely.models import (
