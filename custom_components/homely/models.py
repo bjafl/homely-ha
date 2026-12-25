@@ -1,7 +1,7 @@
 """Data structures and validation for Homely API interaction."""
 
 from datetime import UTC, datetime, timedelta, timezone
-from enum import Enum
+from enum import StrEnum
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -11,7 +11,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter
 type StateValue = bool | int | float | str
 
 
-class AlarmState(str, Enum):
+class AlarmState(StrEnum):
     """Possible alarm states for Homely system."""
 
     DISARMED = "DISARMED"
@@ -26,7 +26,7 @@ class AlarmState(str, Enum):
     ARMED_AWAY_PENDING = "ARMED_AWAY_PENDING"
 
 
-class UserRole(str, Enum):
+class UserRole(StrEnum):
     """User roles at a Homely location."""
 
     ADMIN = "ADMIN"
@@ -194,7 +194,7 @@ class ThermostatStates(BaseModel):
 
 
 # Feature Models
-class FeatureName(str, Enum):
+class FeatureName(StrEnum):
     """Available device feature types."""
 
     ALARM = "alarm"
@@ -381,14 +381,14 @@ type StateCollection = (
 
 
 # TODO: unsure about the values here...
-class WsEventType(str, Enum):
+class WsEventType(StrEnum):
     """WebSocket event types from Homely."""
 
     DEVICE_STATE_CHANGED = "device-state-changed"
     ALARM_STATE_CHANGED = "alarm-state-changed"
 
 
-class AlarmStateName(str, Enum):
+class AlarmStateName(StrEnum):
     """Alarm state names for WebSocket updates."""
 
     ALARM = "alarm"
@@ -397,14 +397,14 @@ class AlarmStateName(str, Enum):
     FIRE = "fire"
 
 
-class TemperatureStateName(str, Enum):
+class TemperatureStateName(StrEnum):
     """Temperature state names for WebSocket updates."""
 
     TEMPERATURE = "temperature"
     LOCAL_TEMPERATURE = "localTemperature"
 
 
-class BatteryStateName(str, Enum):
+class BatteryStateName(StrEnum):
     """Battery state names for WebSocket updates."""
 
     LOW = "low"
@@ -412,14 +412,14 @@ class BatteryStateName(str, Enum):
     VOLTAGE = "voltage"
 
 
-class DiagnosticStateName(str, Enum):
+class DiagnosticStateName(StrEnum):
     """Diagnostic state names for WebSocket updates."""
 
     NETWORK_LINK_STRENGTH = "networklinkstrength"
     NETWORK_LINK_ADDRESS = "networklinkaddress"
 
 
-class MeteringStateName(str, Enum):
+class MeteringStateName(StrEnum):
     """Energy metering state names for WebSocket updates."""
 
     SUMMATION_DELIVERED = "summationdelivered"
@@ -428,7 +428,7 @@ class MeteringStateName(str, Enum):
     CHECK = "check"
 
 
-class ThermostatStateName(str, Enum):
+class ThermostatStateName(StrEnum):
     """Thermostat state names for WebSocket updates."""
 
     LOCAL_TEMPERATURE = "LocalTemperature"
