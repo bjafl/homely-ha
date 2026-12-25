@@ -302,19 +302,21 @@ class TestHomelyConfigFlow:
                 result["flow_id"],
                 {
                     CONF_USERNAME: TEST_USERNAME,
-                    CONF_PASSWORD: TEST_PASSWORD,
+                    CONF_PASSWORD: "new-password",
                 },
             )
 
-            result3 = await hass.config_entries.flow.async_configure(
-                result2["flow_id"],
-                {
-                    CONF_LOCATION: [TEST_LOCATION_ID],
-                },
-            )
+            with patch.object(
+                hass.config_entries, "async_schedule_reload"
+            ) as mock_reload:
+                result3 = await hass.config_entries.flow.async_configure(
+                    result2["flow_id"], {CONF_LOCATION: [TEST_LOCATION_ID]}
+                )
 
             assert result3.get("type") == data_entry_flow.FlowResultType.ABORT
             assert result3.get("reason") == "already_configured"
+            assert mock_config_entry.data[CONF_PASSWORD] == "new-password"
+            mock_reload.assert_called_once_with(mock_config_entry.entry_id)
 
 
 class TestHomelyOptionsFlow:

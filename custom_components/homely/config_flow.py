@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
@@ -28,7 +29,7 @@ from .const import (
     STEP_PICK_LOCATIONS,
     STEP_USER,
 )
-from .exceptions import HomelyAuthInvalidError, HomelyNetworkError
+from .exceptions import HomelyAuthInvalidError, HomelyError
 from .homely_api import HomelyApi
 
 _LOGGER = logging.getLogger(__name__)
@@ -48,45 +49,75 @@ class HomelyConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         """Initialize flow."""
-        self._api: HomelyApi | None = None
         self._locations: dict[str, str] = {}
         self._username: str | None = None
         self._password: str | None = None
+
+    async def _async_validate_login(
+        self, username: str, password: str
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        """Try to log in. Return form errors and the available locations."""
+        if not username or not password:
+            return {"base": "invalid_auth"}, {}
+        api = HomelyApi(async_get_clientsession(self.hass))
+        try:
+            await api.login(username, password)
+            locations = await api.get_location_id_names()
+        except HomelyAuthInvalidError:
+            return {"base": "invalid_auth"}, {}
+        except HomelyError:
+            return {"base": "cannot_connect"}, {}
+        except Exception:
+            _LOGGER.exception("Unexpected error during authentication")
+            return {"base": "unknown"}, {}
+        if not locations:
+            return {"base": "no_locations"}, {}
+        return {}, locations
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Handle rejected credentials."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for a new password for the same account."""
+        errors: dict[str, str] = {}
+        entry = self._get_reauth_entry()
+        username: str = entry.data[CONF_USERNAME]
+
+        if user_input is not None:
+            password: str = user_input[CONF_PASSWORD]
+            errors, _ = await self._async_validate_login(username, password)
+            if not errors:
+                return self.async_update_reload_and_abort(
+                    entry, data_updates={CONF_PASSWORD: password}
+                )
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({vol.Required(CONF_PASSWORD): str}),
+            description_placeholders={"username": username},
+            errors=errors,
+        )
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Handle the initial step."""
-        errors = {}
+        errors: dict[str, str] = {}
 
         if user_input is not None:
             self._username = user_input[CONF_USERNAME]
             self._password = user_input[CONF_PASSWORD]
 
-            session = async_get_clientsession(self.hass)
-            api = HomelyApi(session)
-
-            try:
-                if not self._username or not self._password:
-                    raise HomelyAuthInvalidError("Username and password are required")
-
-                await api.login(self._username, self._password)
-                location_id_names = await api.get_location_id_names()
-
-                if not location_id_names:
-                    errors["base"] = "no_locations"
-                else:
-                    self._locations = location_id_names
-                    self._api = api
-                    return await self.async_step_locations()
-
-            except HomelyAuthInvalidError:
-                errors["base"] = "invalid_auth"
-            except HomelyNetworkError:
-                errors["base"] = "cannot_connect"
-            except Exception:
-                _LOGGER.exception("Unexpected error during authentication")
-                errors["base"] = "unknown"
+            errors, self._locations = await self._async_validate_login(
+                self._username, self._password
+            )
+            if not errors:
+                return await self.async_step_locations()
 
         return self.async_show_form(
             step_id=STEP_USER,
@@ -121,10 +152,12 @@ class HomelyConfigFlow(ConfigFlow, domain=DOMAIN):
                     existing_entry,
                     data={
                         **existing_entry.data,
+                        CONF_PASSWORD: self._password,
                         CONF_LOCATION: selected_locations,
                         CONF_AVAILABLE_LOCATIONS: self._locations,
                     },
                 )
+                self.hass.config_entries.async_schedule_reload(existing_entry.entry_id)
                 return self.async_abort(reason="already_configured")
 
             return self.async_create_entry(

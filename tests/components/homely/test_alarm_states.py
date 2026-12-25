@@ -52,8 +52,6 @@ class TestUnknownStateRegexFallback:
             ("ARMED_VACATION_PENDING", AlarmControlPanelState.ARMING),
             # ALARM*PENDING -> pending (entry delay) — checked before ARM*
             ("ALARM_FUTURE_PENDING", AlarmControlPanelState.PENDING),
-            # ARMED (no pending) -> treat as armed
-            ("ARMED_VACATION", AlarmControlPanelState.ARMED_AWAY),
         ],
     )
     def test_regex_fallback_yields_ha_state(self, raw, expected_ha, caplog):
@@ -61,6 +59,15 @@ class TestUnknownStateRegexFallback:
             state = AlarmState(raw)
         assert _ALARM_STATE_MAP[state] == expected_ha
         assert raw in caplog.text
+
+    @pytest.mark.parametrize(
+        "raw", ["UNARMED", "ARMED_FAILED", "ARMED_VACATION", "DISARM_PENDING"]
+    )
+    def test_never_guesses_that_the_alarm_is_armed(self, raw):
+        assert AlarmState(raw) is AlarmState.UNKNOWN
+
+    def test_known_state_in_lower_case(self):
+        assert AlarmState("disarmed") is AlarmState.DISARMED
 
 
 class TestWsAlarmTolerantParsing:
@@ -109,6 +116,7 @@ class TestArmHomeCommand:
 
         coordinator = MagicMock()
         coordinator.api.arm_alarm = AsyncMock()
+        coordinator.async_refresh_after_command = AsyncMock()
         home_state = MagicMock()
         home_state.name = "Hjem"
         home_state.gateway_serial = "0200000000000009"

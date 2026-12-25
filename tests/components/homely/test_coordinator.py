@@ -9,7 +9,11 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.homely.const import FALLBACK_SCAN_INTERVAL
 from custom_components.homely.coordinator import HomelyDataUpdateCoordinator
-from custom_components.homely.exceptions import HomelyError, HomelyWebSocketError
+from custom_components.homely.exceptions import (
+    HomelyError,
+    HomelyNetworkError,
+    HomelyWebSocketError,
+)
 from custom_components.homely.homely_api import HomelyHomeState, WsEvent
 from custom_components.homely.models import HomeResponse
 
@@ -90,6 +94,7 @@ class TestHomelyDataUpdateCoordinator:
             selected_location_ids=[TEST_LOCATION_ID],
         )
         coordinator._ws_active[TEST_LOCATION_ID] = True
+        coordinator._update_polling()
 
         interval = coordinator.update_interval
         assert interval == timedelta(minutes=30)
@@ -107,9 +112,10 @@ class TestHomelyDataUpdateCoordinator:
         )
         coordinator._ws_active[TEST_LOCATION_ID] = True
         coordinator._ws_active[location_2] = False
+        coordinator._update_polling()
 
         interval = coordinator.update_interval
-        assert interval == timedelta(seconds=60)  # FALLBACK_SCAN_INTERVAL * 2
+        assert interval == timedelta(seconds=FALLBACK_SCAN_INTERVAL * 2)
 
     def test_get_device_state_no_data(self, hass, mock_config_entry, api_logged_in):
         """Test get_device_state with no data."""
@@ -280,6 +286,7 @@ class TestHomelyDataUpdateCoordinator:
         )
         cached_state = MagicMock(spec=HomelyHomeState)
         coordinator.data = {TEST_LOCATION_ID: cached_state}
+        coordinator._last_confirmed = coordinator._now()
 
         coordinator.api.get_home = AsyncMock(side_effect=HomelyError("API Error"))
 
@@ -299,6 +306,7 @@ class TestHomelyDataUpdateCoordinator:
         )
         cached_state = MagicMock(spec=HomelyHomeState)
         coordinator.data = {TEST_LOCATION_ID: cached_state}
+        coordinator._last_confirmed = coordinator._now()
 
         coordinator.api.get_home = AsyncMock(side_effect=RuntimeError("crash"))
 
@@ -316,7 +324,7 @@ class TestHomelyDataUpdateCoordinator:
             api=api_logged_in,
             selected_location_ids=[TEST_LOCATION_ID],
         )
-        coordinator.async_shutdown = AsyncMock()
+        coordinator._stop_websockets = AsyncMock()
         coordinator.async_refresh = AsyncMock()
         coordinator.start_websocket = AsyncMock()
 
@@ -324,7 +332,7 @@ class TestHomelyDataUpdateCoordinator:
         await coordinator.async_reload_selected_locations([new_location])
 
         assert coordinator.selected_location_ids == [new_location]
-        coordinator.async_shutdown.assert_called_once()
+        coordinator._stop_websockets.assert_called_once()
         coordinator.async_refresh.assert_called_once()
         coordinator.start_websocket.assert_called_once_with(new_location)
 
@@ -521,7 +529,7 @@ class TestHomelyDataUpdateCoordinator:
         with patch.object(
             HomelyHomeState, "from_ws_event", return_value=mock_new_state
         ) as mock_from_ws:
-            coordinator.async_set_updated_data = MagicMock()
+            coordinator.async_update_listeners = MagicMock()
             coordinator._handle_ws_update(TEST_LOCATION_ID, mock_event)
 
             mock_from_ws.assert_called_once_with(
@@ -530,8 +538,8 @@ class TestHomelyDataUpdateCoordinator:
                 ignore_unhandled_event_types=True,
                 ignore_missing_states=True,
             )
-            coordinator.async_set_updated_data.assert_called_once()
-            assert coordinator._ws_active[TEST_LOCATION_ID] is True
+            coordinator.async_update_listeners.assert_called_once()
+            assert coordinator.data == {TEST_LOCATION_ID: mock_new_state}
 
     def test_handle_ws_update_error(self, hass, mock_config_entry, api_logged_in):
         """Test handling websocket update with error."""
@@ -578,7 +586,7 @@ class TestHomelyDataUpdateCoordinator:
         with patch.object(
             HomelyHomeState, "from_ws_event", return_value=mock_new_state
         ) as mock_from_ws:
-            coordinator.async_set_updated_data = MagicMock()
+            coordinator.async_update_listeners = MagicMock()
             coordinator._handle_ws_update(TEST_LOCATION_ID, mock_event)
 
             mock_from_ws.assert_called_once_with(
@@ -618,6 +626,7 @@ class TestHomelyDataUpdateCoordinator:
         )
 
         coordinator.start_websocket = AsyncMock()
+        coordinator.async_request_refresh = AsyncMock()
 
         with patch("asyncio.sleep", new_callable=AsyncMock):
             await coordinator._schedule_reconnect(TEST_LOCATION_ID, attempt=1)
@@ -626,29 +635,32 @@ class TestHomelyDataUpdateCoordinator:
                 TEST_LOCATION_ID, reconnect_if_exists=False
             )
 
-    async def test_schedule_reconnect_max_attempts(
+    async def test_schedule_reconnect_never_gives_up(
         self, hass, mock_config_entry, api_logged_in
     ):
-        """Test scheduling websocket reconnection with max attempts."""
+        """Reconnecting continues past any kind of error, at most 5 minutes apart."""
         coordinator = HomelyDataUpdateCoordinator(
             hass,
             mock_config_entry,
             api=api_logged_in,
             selected_location_ids=[TEST_LOCATION_ID],
         )
+        errors = [
+            HomelyWebSocketError("down"),
+            HomelyNetworkError("login timed out"),
+            RuntimeError("unexpected"),
+        ]
+        coordinator.start_websocket = AsyncMock(side_effect=[*errors * 5, None])
+        coordinator.async_request_refresh = AsyncMock()
 
-        coordinator.start_websocket = AsyncMock(
-            side_effect=HomelyWebSocketError("Connection failed")
-        )
+        with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+            await coordinator._schedule_reconnect(TEST_LOCATION_ID)
 
-        with (
-            patch("asyncio.sleep", new_callable=AsyncMock),
-            patch.object(hass, "async_create_background_task") as mock_create_task,
-        ):
-            await coordinator._schedule_reconnect(TEST_LOCATION_ID, attempt=6)
-
-            # Should not schedule another retry after max attempts
-            mock_create_task.assert_not_called()
+        assert coordinator.start_websocket.call_count == 16
+        delays = [call.args[0] for call in mock_sleep.call_args_list]
+        assert delays[:6] == [30, 60, 120, 240, 300, 300]
+        assert max(delays) == 300
+        coordinator.async_request_refresh.assert_awaited_once()
 
     async def test_async_shutdown(self, hass, mock_config_entry, api_logged_in):
         """Test async shutdown."""

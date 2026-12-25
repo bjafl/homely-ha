@@ -89,6 +89,14 @@ class HomelyAlarmEventEntity(
         self._last_fired_key = self._event_key(home_state)
 
     @property
+    def available(self) -> bool:
+        """Always available: a past event stays true when the connection is lost.
+
+        Otherwise an alarm received while REST is down would never be shown.
+        """
+        return True
+
+    @property
     def device_info(self) -> dr.DeviceInfo:
         """Attach to the gateway/alarm device."""
         return dr.DeviceInfo(
@@ -159,6 +167,14 @@ class HomelyDeviceAlarmEventEntity(
         # Don't replay events that already happened before this entity existed.
         self._last_triggered_seq = home_state.last_device_alarm_triggered_seq
         self._last_restored_seq = home_state.last_device_alarm_restored_seq
+
+    @property
+    def available(self) -> bool:
+        """Always available: a past event stays true when the connection is lost.
+
+        Otherwise an alarm received while REST is down would never be shown.
+        """
+        return True
 
     @property
     def device_info(self) -> dr.DeviceInfo:

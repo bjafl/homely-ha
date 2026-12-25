@@ -61,7 +61,7 @@ async def async_setup_entry(
         )
         return
 
-    entities = []
+    entities: list[HomelySensorBase[bool] | HomelyGatewayBinarySensorBase] = []
 
     for location_id, home_state in selected_locations_data.items():
         for device in home_state.devices:
@@ -188,7 +188,7 @@ class HomelyBinarySensorBase(HomelySensorBase[bool], BinarySensorEntity):
     def is_on(self) -> bool | None:
         """Return true if the binary sensor is on."""
         sensor_state = self._get_current_sensor_state()
-        if not sensor_state:
+        if not sensor_state or sensor_state.value is None:
             return None
         return bool(sensor_state.value)
 

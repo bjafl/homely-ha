@@ -27,7 +27,7 @@ from custom_components.homely.button import (
 
 from .conftest import TEST_LOCATION_ID
 
-TEST_GATEWAY_ID = "GW_SERIAL_001"
+TEST_GATEWAY_ID = "10000000-0000-4000-8000-000000000032"
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +155,8 @@ def _make_extras_coordinator(signal_strength="HIGH", unread_count=0, networks=Tr
 
 def _make_gateway_mock():
     gw = MagicMock()
-    gw.serial_number = TEST_GATEWAY_ID
+    gw.id = TEST_GATEWAY_ID
+    gw.serial_number = "0200000000000001"
     gw.features = None
     return gw
 

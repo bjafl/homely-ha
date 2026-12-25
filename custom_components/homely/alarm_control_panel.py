@@ -7,19 +7,22 @@ from typing import Any
 
 from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelEntity,
+)
+from homeassistant.components.alarm_control_panel.const import (
     AlarmControlPanelEntityFeature,
+    AlarmControlPanelState,
     CodeFormat,
 )
-from homeassistant.components.alarm_control_panel.const import AlarmControlPanelState
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import HomelyDataUpdateCoordinator
-from .exceptions import HomelyError
+from .exceptions import HomelyError, HomelyRequestError
 from .models import AlarmState
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,6 +44,16 @@ _ALARM_STATE_MAP: dict[AlarmState, AlarmControlPanelState] = {
     AlarmState.ALARM_PENDING: AlarmControlPanelState.PENDING,
     AlarmState.ALARM_STAY_PENDING: AlarmControlPanelState.PENDING,
 }
+
+
+def _remaining_pin_attempts(err: HomelyError) -> int | None:
+    """Return the attempts left if the error says the PIN was wrong, else None."""
+    body: Any = err.error if isinstance(err, HomelyRequestError) else None
+    details = body.get("details") if isinstance(body, dict) else None
+    attempts = (
+        details.get("remainingPinAttempts") if isinstance(details, dict) else None
+    )
+    return attempts if isinstance(attempts, int) else None
 
 
 async def async_setup_entry(
@@ -142,30 +155,49 @@ class HomelyAlarmControlPanel(
     async def async_alarm_disarm(self, code: str | None = None) -> None:
         """Disarm the alarm. Requires the Homely PIN as code."""
         if not code:
-            _LOGGER.error("Homely disarm requires a PIN code")
-            return
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="pin_required"
+            )
         try:
             await self.coordinator.api.disarm_alarm(self._location_id, code)
         except HomelyError as err:
-            _LOGGER.error("Failed to disarm Homely alarm: %s", err)
+            attempts = _remaining_pin_attempts(err)
+            if attempts is None:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="disarm_failed",
+                    translation_placeholders={"error": str(err)},
+                ) from err
+            self.coordinator.async_set_remaining_pin_attempts(
+                self._location_id, attempts
+            )
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="wrong_pin",
+                translation_placeholders={"attempts": str(attempts)},
+            ) from err
+        await self.coordinator.async_refresh_after_command(self._location_id)
 
     async def async_alarm_arm_away(self, code: str | None = None) -> None:
         """Arm alarm in away mode."""
-        try:
-            await self.coordinator.api.arm_alarm(self._location_id, "ARMED_AWAY")
-        except HomelyError as err:
-            _LOGGER.error("Failed to arm Homely alarm (away): %s", err)
+        await self._arm("ARMED_AWAY")
 
     async def async_alarm_arm_home(self, code: str | None = None) -> None:
         """Arm alarm in home (partly) mode."""
-        try:
-            await self.coordinator.api.arm_alarm(self._location_id, "ARMED_STAY")
-        except HomelyError as err:
-            _LOGGER.error("Failed to arm Homely alarm (home): %s", err)
+        await self._arm("ARMED_STAY")
 
     async def async_alarm_arm_night(self, code: str | None = None) -> None:
         """Arm alarm in night mode."""
+        await self._arm("ARMED_NIGHT")
+
+    async def _arm(self, alarm_profile: str) -> None:
+        """Arm with the given profile, and raise if Homely did not accept it."""
         try:
-            await self.coordinator.api.arm_alarm(self._location_id, "ARMED_NIGHT")
+            await self.coordinator.api.arm_alarm(self._location_id, alarm_profile)
         except HomelyError as err:
-            _LOGGER.error("Failed to arm Homely alarm (night): %s", err)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="arm_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
+        await self.coordinator.async_refresh_after_command(self._location_id)

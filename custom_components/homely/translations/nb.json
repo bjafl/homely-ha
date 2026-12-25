@@ -15,6 +15,13 @@
         "data": {
           "location": "Lokasjoner"
         }
+      },
+      "reauth_confirm": {
+        "title": "Logg inn på Homely på nytt",
+        "description": "Homely godtar ikke lenger passordet for {username}. Skriv inn gjeldende passord.",
+        "data": {
+          "password": "Passord"
+        }
       }
     },
     "error": {
@@ -25,14 +32,15 @@
       "at_least_one_location": "Vennligst velg minst én lokasjon å overvåke."
     },
     "abort": {
-      "already_configured": "Denne kontoen er allerede konfigurert. De valgte lokasjonene har blitt oppdatert.",
+      "already_configured": "Denne kontoen er allerede konfigurert. Passordet og de valgte lokasjonene er oppdatert.",
       "no_locations": "Ingen lokasjoner tilgjengelig for denne kontoen.",
-      "no_username": "Brukernavn er påkrevd for å fortsette."
+      "no_username": "Brukernavn er påkrevd for å fortsette.",
+      "reauth_successful": "Passordet er oppdatert."
     }
   },
   "options": {
     "step": {
-      "init": {
+      "pick_locations": {
         "title": "Homely-innstillinger",
         "description": "Konfigurer hvilke lokasjoner som skal overvåkes",
         "data": {
@@ -151,6 +159,20 @@
       "device_alarm": {
         "name": "Alarmutløsning"
       }
+    }
+  },
+  "exceptions": {
+    "pin_required": {
+      "message": "Skriv inn PIN-koden fra Homely for å slå av alarmen."
+    },
+    "wrong_pin": {
+      "message": "Feil PIN-kode. Alarmen ble ikke slått av. Gjenstående forsøk: {attempts}."
+    },
+    "disarm_failed": {
+      "message": "Alarmen ble ikke slått av: {error}"
+    },
+    "arm_failed": {
+      "message": "Alarmen ble ikke slått på: {error}"
     }
   }
 }

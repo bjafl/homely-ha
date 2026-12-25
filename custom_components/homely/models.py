@@ -52,17 +52,17 @@ class AlarmState(str, Enum):
         so a future Homely state still yields a sensible HA state:
           ALARM*PENDING -> entry delay   (ALARM_PENDING)
           ARM*PENDING   -> arming/exit   (ARM_PENDING)
-          ARMED*        -> armed          (ARMED_AWAY)
           otherwise     -> UNKNOWN
+        An unknown state is never reported as armed, since that would be a false
+        promise if it turned out to be e.g. UNARMED or ARMED_FAILED.
         """
         text = str(value).upper()
-        # ALARM* must be checked before ARM* since "ALARM" contains "ARM".
-        if re.search(r"ALARM.*PENDING", text):
+        if text in cls.__members__:
+            return cls[text]
+        if re.match(r"ALARM.*PENDING", text):
             guess = cls.ALARM_PENDING
-        elif re.search(r"ARM.*PENDING", text):
+        elif re.match(r"ARM.*PENDING", text):
             guess = cls.ARM_PENDING
-        elif "ARMED" in text:
-            guess = cls.ARMED_AWAY
         else:
             guess = cls.UNKNOWN
         _LOGGER.warning(
@@ -602,6 +602,8 @@ class Gateway(BaseModel):
 
 # Gateway extras — fetched on a slow cadence (networks + history log)
 class GatewayGsm(BaseModel):
+    """Mobile network status of the gateway."""
+
     model_config = ConfigDict(extra="allow")
 
     state: str | None = None
@@ -612,6 +614,8 @@ class GatewayGsm(BaseModel):
 
 
 class GatewayWifi(BaseModel):
+    """Wi-Fi status of the gateway."""
+
     model_config = ConfigDict(extra="allow")
 
     name: str | None = None
@@ -619,6 +623,8 @@ class GatewayWifi(BaseModel):
 
 
 class GatewayNetworks(BaseModel):
+    """Connectivity details of the gateway."""
+
     model_config = ConfigDict(extra="allow")
 
     connection_source: Annotated[str | None, Field(alias="connectionSource")] = None
@@ -627,6 +633,8 @@ class GatewayNetworks(BaseModel):
 
 
 class GatewayLogEntry(BaseModel):
+    """Entry in the history log of the gateway."""
+
     model_config = ConfigDict(extra="allow")
 
     id: int
@@ -638,6 +646,7 @@ _SEEN_LOG_STATUSES = frozenset({"read", "acknowledged"})
 
 
 def count_unread_log_entries(entries: list[GatewayLogEntry]) -> int:
+    """Count the entries that nobody has read or acknowledged."""
     return sum(1 for e in entries if e.status not in _SEEN_LOG_STATUSES)
 
 

@@ -1,5 +1,7 @@
 """Homely API exceptions."""
 
+from typing import Any
+
 import aiohttp
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 
@@ -21,7 +23,7 @@ class HomelyWebSocketError(HomelyNetworkError):
 class HomelyValidationError(HomelyError):
     """Exception for data validation errors."""
 
-    def __init__(self, message: str, invalid_data: dict[str, str]) -> None:
+    def __init__(self, message: str, invalid_data: Any) -> None:
         """Initialize with message and copy of invalid data."""
         super().__init__(message)
         self.invalid_data = invalid_data

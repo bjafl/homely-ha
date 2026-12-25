@@ -736,6 +736,7 @@ class HomelyGatewayExtrasEntity(
         location_id: str,
         gateway: Gateway,
     ) -> None:
+        """Initialize the entity."""
         super().__init__(extras_coordinator)
         self._main_coordinator = main_coordinator
         self._location_id = location_id
@@ -743,6 +744,7 @@ class HomelyGatewayExtrasEntity(
 
     @property
     def device_info(self) -> dr.DeviceInfo:
+        """Attach to the gateway device."""
         firmware: str | None = None
         home = self._main_coordinator.get_home_state(self._location_id)
         gw = home.gateway if home else None
@@ -768,6 +770,7 @@ class HomelyGatewayGsmSignalSensor(HomelyGatewayExtrasEntity):
         location_id: str,
         gateway: Gateway,
     ) -> None:
+        """Initialize the entity."""
         super().__init__(extras_coordinator, main_coordinator, location_id, gateway)
         self._attr_unique_id = f"{location_id}_gateway_gsm_signal"
         self._attr_translation_key = "gateway_gsm_signal"
@@ -784,18 +787,18 @@ class HomelyGatewayGsmSignalSensor(HomelyGatewayExtrasEntity):
 
     @property
     def native_value(self) -> str | None:
+        """Return the current value."""
         data = self.coordinator.data
-        if not data or not data.get("networks"):
-            return None
-        gsm = data["networks"].gsm
+        networks = data["networks"] if data else None
+        gsm = networks.gsm if networks else None
         return gsm.signal_strength if gsm else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return additional state attributes."""
         data = self.coordinator.data
-        if not data or not data.get("networks"):
-            return None
-        gsm = data["networks"].gsm
+        networks = data["networks"] if data else None
+        gsm = networks.gsm if networks else None
         if not gsm:
             return None
         return {"network_operator": gsm.network_operator_name}
@@ -811,6 +814,7 @@ class HomelyGatewayUnreadLogSensor(HomelyGatewayExtrasEntity):
         location_id: str,
         gateway: Gateway,
     ) -> None:
+        """Initialize the entity."""
         super().__init__(extras_coordinator, main_coordinator, location_id, gateway)
         self._attr_unique_id = f"{location_id}_gateway_unread_log"
         self._attr_translation_key = "gateway_unread_log"
@@ -819,5 +823,6 @@ class HomelyGatewayUnreadLogSensor(HomelyGatewayExtrasEntity):
 
     @property
     def native_value(self) -> int | None:
+        """Return the current value."""
         data = self.coordinator.data
         return data["unread_count"] if data else None

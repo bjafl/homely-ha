@@ -22,7 +22,7 @@ async def async_setup_entry(
     """Set up the button entity."""
     coordinator: HomelyDataUpdateCoordinator = hass.data[DOMAIN][config_entry.entry_id]
 
-    entities = []
+    entities: list[ButtonEntity] = []
     for location_id in coordinator.selected_location_ids:
         home_state = coordinator.get_home_state(location_id)
         if home_state is None:
@@ -84,13 +84,16 @@ class _GatewayExtrasButtonBase(
         location_id: str,
         gateway: "Gateway",
     ) -> None:
+        """Initialize the entity."""
         super().__init__(extras_coordinator)
         self._main_coordinator = main_coordinator
         self._location_id = location_id
         self._gateway_serial = gateway.serial_number
+        self._gateway_id = str(gateway.id)
 
     @property
     def device_info(self) -> dr.DeviceInfo:
+        """Attach to the gateway device."""
         return dr.DeviceInfo(
             identifiers={(DOMAIN, self._location_id)},
             manufacturer="Homely",
@@ -109,12 +112,14 @@ class GatewayExtrasRefreshButton(_GatewayExtrasButtonBase):
         location_id: str,
         gateway: "Gateway",
     ) -> None:
+        """Initialize the entity."""
         super().__init__(extras_coordinator, main_coordinator, location_id, gateway)
         self._attr_unique_id = f"{location_id}_gateway_extras_refresh"
         self._attr_translation_key = "gateway_extras_refresh"
         self._attr_icon = "mdi:refresh"
 
     async def async_press(self) -> None:
+        """Handle the button press."""
         await self.coordinator.async_request_refresh()
 
 
@@ -129,6 +134,7 @@ class GatewayMarkLogReadButton(_GatewayExtrasButtonBase):
         gateway: "Gateway",
         api: "HomelyApi",
     ) -> None:
+        """Initialize the entity."""
         super().__init__(extras_coordinator, main_coordinator, location_id, gateway)
         self._api = api
         self._attr_unique_id = f"{location_id}_gateway_mark_log_read"
@@ -136,5 +142,6 @@ class GatewayMarkLogReadButton(_GatewayExtrasButtonBase):
         self._attr_icon = "mdi:bell-check"
 
     async def async_press(self) -> None:
-        await self._api.mark_gateway_log_read(self._gateway_serial)
+        """Handle the button press."""
+        await self._api.mark_gateway_log_read(self._gateway_id)
         await self.coordinator.async_request_refresh()

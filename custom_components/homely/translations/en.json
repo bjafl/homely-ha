@@ -15,6 +15,13 @@
         "data": {
           "location": "Locations"
         }
+      },
+      "reauth_confirm": {
+        "title": "Log in to Homely again",
+        "description": "Homely no longer accepts the password for {username}. Enter the current password.",
+        "data": {
+          "password": "Password"
+        }
       }
     },
     "error": {
@@ -25,14 +32,15 @@
       "at_least_one_location": "Please select at least one location to monitor."
     },
     "abort": {
-      "already_configured": "This account is already configured. The selected locations have been updated.",
+      "already_configured": "This account is already configured. The password and the selected locations have been updated.",
       "no_locations": "No locations available for this account.",
-      "no_username": "Username is required to continue."
+      "no_username": "Username is required to continue.",
+      "reauth_successful": "The password has been updated."
     }
   },
   "options": {
     "step": {
-      "init": {
+      "pick_locations": {
         "title": "Homely Options",
         "description": "Configure which locations to monitor",
         "data": {
@@ -151,6 +159,20 @@
       "device_alarm": {
         "name": "Alarm Trigger"
       }
+    }
+  },
+  "exceptions": {
+    "pin_required": {
+      "message": "Enter your Homely PIN to disarm the alarm."
+    },
+    "wrong_pin": {
+      "message": "Wrong PIN. The alarm was not disarmed. Attempts left: {attempts}."
+    },
+    "disarm_failed": {
+      "message": "The alarm was not disarmed: {error}"
+    },
+    "arm_failed": {
+      "message": "The alarm was not armed: {error}"
     }
   }
 }

@@ -12,17 +12,14 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceRegistry
 
-from .const import DOMAIN
-
-# from .exceptions import HomelyError, HomelyConfigAuthError
-from .coordinator import GatewayExtrasCoordinator, HomelyDataUpdateCoordinator
-from .exceptions import (
-    HomelyAuthError,
-    HomelyAuthExpiredError,
-    HomelyAuthInvalidError,
-    HomelyNetworkError,
-    HomelyRateLimitError,
+from .const import (
+    CONF_AVAILABLE_LOCATIONS,
+    DOMAIN,
+    RATE_LIMIT_BACKOFF_FACTOR,
+    RATE_LIMIT_MIN_BACKOFF,
 )
+from .coordinator import GatewayExtrasCoordinator, HomelyDataUpdateCoordinator
+from .exceptions import HomelyAuthInvalidError, HomelyError, HomelyRateLimitError
 from .homely_api import HomelyApi
 
 _LOGGER = logging.getLogger(__name__)
@@ -57,52 +54,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     session = async_get_clientsession(hass)
     api = HomelyApi(session, logger=_LOGGER)
 
-    # Authenticate
     try:
         await api.login(entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD])
-    except (HomelyAuthError, HomelyAuthExpiredError, HomelyAuthInvalidError) as err:
-        _LOGGER.error("Authentication failed: %s", err)
-        raise ConfigEntryAuthFailed from err
-    except HomelyRateLimitError as err:
-        _rate_limited_until = asyncio.get_event_loop().time() + max(
-            120, err.retry_after * 10
-        )
-        _LOGGER.warning("Rate limited during login: %s", err)
-        raise ConfigEntryNotReady(
-            f"Homely API rate limited, retry after {err.retry_after}s"
-        ) from err
-    except HomelyNetworkError as err:
-        _LOGGER.error("Network error during setup: %s", err)
-        raise ConfigEntryNotReady from err
-
-    # Get locations to ensure API is working and update available_locations
-    try:
+        # Ensures the API is working, and updates the available locations
         locations = await api.get_locations()
-        if not locations:
-            _LOGGER.error("No locations found for this account")
-            raise ConfigEntryNotReady("No locations available")
-
-        # Reuse the already-fetched locations to avoid extra API calls
-        location_id_names = {str(loc.location_id): loc.name for loc in locations}
-        hass.config_entries.async_update_entry(
-            entry,
-            data={
-                **entry.data,
-                "available_locations": location_id_names,
-            },
-        )
-
+    except HomelyAuthInvalidError as err:
+        raise ConfigEntryAuthFailed("Homely rejected the credentials") from err
     except HomelyRateLimitError as err:
         _rate_limited_until = asyncio.get_event_loop().time() + max(
-            120, err.retry_after * 10
+            RATE_LIMIT_MIN_BACKOFF, err.retry_after * RATE_LIMIT_BACKOFF_FACTOR
         )
-        _LOGGER.warning("Rate limited during location fetch: %s", err)
         raise ConfigEntryNotReady(
             f"Homely API rate limited, retry after {err.retry_after}s"
         ) from err
-    except HomelyNetworkError as err:
-        _LOGGER.error("Failed to fetch locations: %s", err)
-        raise ConfigEntryNotReady from err
+    except HomelyError as err:
+        # Everything else may be temporary, so let Home Assistant retry
+        raise ConfigEntryNotReady(f"Could not reach Homely: {err}") from err
+
+    if not locations:
+        raise ConfigEntryNotReady("No locations available")
+
+    # Reuse the already-fetched locations to avoid extra API calls
+    location_id_names = {str(loc.location_id): loc.name for loc in locations}
+    hass.config_entries.async_update_entry(
+        entry,
+        data={**entry.data, CONF_AVAILABLE_LOCATIONS: location_id_names},
+    )
 
     selected_locations = entry.data.get(CONF_LOCATION, [])
     _LOGGER.debug("Selected locations: %s", selected_locations)
@@ -141,18 +118,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Create slow-poll gateway extras coordinators (1h interval) for each location
     for loc_id in valid_selected:
         home_state = coordinator.get_home_state(loc_id)
-        gateway_serial = (
-            getattr(home_state, "gateway_serial", None) if home_state else None
-        )
-        if gateway_serial:
-            extras = GatewayExtrasCoordinator(hass, api, gateway_serial, loc_id)
-            try:
-                await extras.async_config_entry_first_refresh()
-            except Exception as err:
-                _LOGGER.warning(
-                    "Gateway extras first refresh failed for %s: %s", loc_id, err
-                )
-            coordinator.gateway_extras_coordinators[loc_id] = extras
+        gateway = home_state.gateway if home_state else None
+        if gateway is None:
+            continue
+        extras = GatewayExtrasCoordinator(hass, api, str(gateway.id), loc_id, entry)
+        try:
+            await extras.async_config_entry_first_refresh()
+        except ConfigEntryNotReady as err:
+            _LOGGER.warning("Gateway details not available yet: %s", err.__cause__)
+        coordinator.gateway_extras_coordinators[loc_id] = extras
 
     # Store coordinator in hass data
     hass.data.setdefault(DOMAIN, {})
@@ -181,16 +155,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     _LOGGER.debug("Unloading Homely integration for entry %s", entry.entry_id)
 
-    # Stop WebSocket connections
-    coordinator: HomelyDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
-    await coordinator.async_shutdown()
-
-    # Unload platforms
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
-    # Remove from hass data
     if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id)
+        coordinator: HomelyDataUpdateCoordinator = hass.data[DOMAIN].pop(entry.entry_id)
+        await coordinator.async_shutdown()
         if not hass.data[DOMAIN]:
             hass.data.pop(DOMAIN)
 

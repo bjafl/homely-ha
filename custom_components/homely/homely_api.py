@@ -28,6 +28,7 @@ from .exceptions import (
     HomelyNetworkError,
     HomelyRateLimitError,
     HomelyRequestError,
+    HomelyServiceUnavailableError,
     HomelyStateUpdateLocationMismatchError,
     HomelyStateUpdateError,
     HomelyStateUpdateMissingTargetError,
@@ -37,6 +38,7 @@ from .exceptions import (
     HomelyWebSocketError,
 )
 from .models import (
+    AlarmState,
     APITokens,
     Device,
     Feature,
@@ -56,6 +58,8 @@ from .models import (
     WsDeviceChangeEvent,
     WsEvent,
     WsEventAdapter,
+    WsEventType,
+    WsEventUnknown,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -100,6 +104,7 @@ class HomelyApi:
         self._auth: APITokens | None = None
         self._cached_credentials: dict[str, str] = {}
         self._client_session = client_session
+        self._token_lock = asyncio.Lock()
 
     @property
     def locations(self) -> list[Location] | None:
@@ -146,13 +151,23 @@ class HomelyApi:
         """Check if the access token is valid and refresh if needed."""
         if self.is_authenticated:
             return
-        if auto_refresh:
-            if self.is_reauth_token_valid:
-                await self.refresh_token()
-            else:
-                raise HomelyAuthError("Refresh token expired")
-        else:
+        if not auto_refresh:
             raise HomelyAuthError("Access token expired")
+        # A refresh token may only work once, so never refresh in parallel
+        async with self._token_lock:
+            if self.access_token:  # renewed while waiting for the lock
+                return
+            if self.is_reauth_token_valid:
+                try:
+                    await self.refresh_token()
+                    return
+                except HomelyAuthError as err:
+                    if not self._cached_credentials:
+                        raise
+                    self._logger.debug("Token refresh rejected, logging in: %s", err)
+            if not self._cached_credentials:
+                raise HomelyAuthExpiredError("Refresh token expired")
+            await self._login()
 
     async def _get_auth_header(self) -> dict[str, str]:
         """Get authorization header with valid token."""
@@ -199,6 +214,41 @@ class HomelyApi:
         except aiohttp.ClientError as e:
             raise HomelyNetworkError("Network error occurred") from e
 
+    async def _read_json(self, response: ClientResponse) -> Any:
+        """Read a JSON body. Anything else means the service is not healthy."""
+        try:
+            return await response.json()
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise HomelyServiceUnavailableError(
+                f"Homely did not return valid JSON (HTTP {response.status})"
+            ) from err
+
+    async def _read_error(self, response: ClientResponse) -> Any:
+        """Read the body of an error response, if there is a usable one."""
+        try:
+            return await self._read_json(response)
+        except HomelyServiceUnavailableError:
+            return {}
+
+    async def _read_tokens(self, response: ClientResponse, action: str) -> APITokens:
+        """Read tokens, telling rejected credentials from temporary failures."""
+        if response.status in (400, 401):
+            raise HomelyAuthRequestError(
+                f"{action} failed", await self._read_error(response)
+            )
+        if not response.ok:
+            raise HomelyServiceUnavailableError(
+                f"{action} failed (HTTP {response.status})"
+            )
+        data = await self._read_json(response)
+        try:
+            return APITokens.from_token_response(TokenResponse.model_validate(data))
+        except PydanticValidationError as err:
+            # Not chained: the validation error would print the tokens
+            raise HomelyValidationError(
+                f"Unexpected token response, {err.error_count()} invalid fields", {}
+            ) from None
+
     async def login(self, username: str, password: str) -> None:
         """Authenticate with Homely API using username and password."""
         self._cached_credentials = {"username": username, "password": password}
@@ -221,11 +271,7 @@ class HomelyApi:
                 "password": password,
             },
         )
-        data = await response.json()
-        if not response.ok:
-            raise HomelyAuthRequestError("Login failed", data)
-        token_response = TokenResponse(**data)
-        self._auth = APITokens.from_token_response(token_response)
+        self._auth = await self._read_tokens(response, "Login")
 
     async def refresh_token(self) -> None:
         """Refresh the access token using refresh token."""
@@ -243,11 +289,7 @@ class HomelyApi:
                 "refresh_token": self._auth.refresh_token,
             },
         )
-        data = await response.json()
-        if not response.ok:
-            raise HomelyAuthRequestError("Token refresh failed", data)
-        validated_data = TokenResponse(**data)
-        self._auth = APITokens.from_token_response(validated_data)
+        self._auth = await self._read_tokens(response, "Token refresh")
 
     async def get_locations(self) -> list[Location]:
         """Get all locations accessible to the user."""
@@ -255,13 +297,16 @@ class HomelyApi:
         response = await self._make_request(
             request_type="get", url=HomelyUrls.LOCATIONS, include_token=True
         )
-        data = await response.json()
         if not response.ok:
-            raise HomelyRequestError("Failed to get locations", data)
+            raise HomelyRequestError(
+                f"Failed to get locations (HTTP {response.status})",
+                await self._read_error(response),
+            )
+        data = await self._read_json(response)
         try:
-            locations = [Location(**loc) for loc in data]
+            locations = [Location.model_validate(loc) for loc in data]
             self._locations = {str(loc.location_id): loc for loc in locations}
-        except PydanticValidationError as e:
+        except (PydanticValidationError, TypeError) as e:
             raise HomelyValidationError("Failed to parse location data", data) from e
         return self.locations or []
 
@@ -283,15 +328,14 @@ class HomelyApi:
             include_token=True,
         )
         if not home_resp.ok:
-            try:
-                err_data = await home_resp.json()
-            except Exception:
-                err_data = {}
-            raise HomelyRequestError("Failed to get home", err_data)
-        home_data = await home_resp.json()
+            raise HomelyRequestError(
+                f"Failed to get home (HTTP {home_resp.status})",
+                await self._read_error(home_resp),
+            )
+        home_data = await self._read_json(home_resp)
         self._logger.debug("Json data from get_home response: %s", home_data)
 
-        alarm_state: AlarmState | None = None
+        alarm_state: str | None = None
         try:
             alarm_resp = await self._make_request(
                 request_type="get",
@@ -299,8 +343,9 @@ class HomelyApi:
                 include_token=True,
             )
             if alarm_resp.ok:
-                alarm_data = await alarm_resp.json()
-                alarm_state = alarm_data.get("state")
+                alarm_data = await self._read_json(alarm_resp)
+                if isinstance(alarm_data, dict):
+                    alarm_state = alarm_data.get("state")
             else:
                 self._logger.warning(
                     "Alarm state unavailable for %s (HTTP %s)",
@@ -323,13 +368,13 @@ class HomelyApi:
                 gateway_serial=(gateway_data or {}).get("serialNumber"),
                 gateway=Gateway.model_validate(gateway_data) if gateway_data else None,
                 remaining_pin_attempts=home_data.get("remainingPinAttempts"),
-                alarm_state=alarm_state,
+                alarm_state=AlarmState(alarm_state) if alarm_state else None,
                 user_role=cached_location.role if cached_location else None,
                 devices=[
                     Device.model_validate(d) for d in home_data.get("devices", [])
                 ],
             )
-        except (PydanticValidationError, KeyError) as e:
+        except (PydanticValidationError, KeyError, TypeError) as e:
             raise HomelyValidationError(
                 "Failed to parse home response", home_data
             ) from e
@@ -344,10 +389,7 @@ class HomelyApi:
             json={"locationId": location_id, "alarmProfile": alarm_profile},
         )
         if not response.ok:
-            try:
-                data = await response.json()
-            except Exception:
-                data = {}
+            data = await self._read_error(response)
             raise HomelyRequestError(f"Failed to arm alarm ({response.status})", data)
 
     async def disarm_alarm(self, location_id: str, pin: str) -> None:
@@ -359,10 +401,7 @@ class HomelyApi:
             json={"pin": pin, "locationId": location_id},
         )
         if not response.ok:
-            try:
-                data = await response.json()
-            except Exception:
-                data = {}
+            data = await self._read_error(response)
             raise HomelyRequestError(
                 f"Failed to disarm alarm ({response.status})", data
             )
@@ -377,10 +416,14 @@ class HomelyApi:
         if not response.ok:
             _LOGGER.warning("Gateway networks fetch failed (%s)", response.status)
             return None
-        return GatewayNetworks.model_validate(await response.json())
+        data = await self._read_json(response)
+        try:
+            return GatewayNetworks.model_validate(data)
+        except PydanticValidationError as e:
+            raise HomelyValidationError("Failed to parse gateway networks", {}) from e
 
-    async def get_gateway_log(self, gateway_id: str) -> list[GatewayLogEntry]:
-        """Return history-log entries for the gateway."""
+    async def get_gateway_log(self, gateway_id: str) -> list[GatewayLogEntry] | None:
+        """Return history-log entries for the gateway, or None if unavailable."""
         response = await self._make_request(
             request_type="get",
             url=f"{HomelyUrls.GATEWAYS}/{gateway_id}/history-log",
@@ -388,9 +431,12 @@ class HomelyApi:
         )
         if not response.ok:
             _LOGGER.warning("Gateway history-log fetch failed (%s)", response.status)
-            return []
-        data = await response.json()
-        return [GatewayLogEntry.model_validate(e) for e in (data or [])]
+            return None
+        data = await self._read_json(response)
+        try:
+            return [GatewayLogEntry.model_validate(e) for e in (data or [])]
+        except PydanticValidationError as e:
+            raise HomelyValidationError("Failed to parse gateway log", {}) from e
 
     async def mark_gateway_log_read(self, gateway_id: str) -> None:
         """Mark all gateway history-log entries as acknowledged."""
@@ -401,10 +447,7 @@ class HomelyApi:
             json={"acknowledgeAll": True},
         )
         if not response.ok:
-            try:
-                data = await response.json()
-            except Exception:
-                data = {}
+            data = await self._read_error(response)
             raise HomelyRequestError(
                 f"Failed to mark gateway log as read ({response.status})", data
             )
@@ -446,6 +489,18 @@ class HomelyHomeState(HomeResponse):
     def from_response(cls, response: HomeResponse) -> HomelyHomeState:
         """Create HomelyHomeState from HomeResponse."""
         return cls.model_validate(response.model_dump(by_alias=True))
+
+    def copy_events_from(self, previous: HomelyHomeState) -> None:
+        """Take over the event history, which only exists on the WebSocket.
+
+        The counters must never go backwards: the event entities compare them to
+        tell whether a device alarm is new.
+        """
+        self.last_alarm_event = previous.last_alarm_event
+        self.last_device_alarm_triggered = previous.last_device_alarm_triggered
+        self.last_device_alarm_triggered_seq = previous.last_device_alarm_triggered_seq
+        self.last_device_alarm_restored = previous.last_device_alarm_restored
+        self.last_device_alarm_restored_seq = previous.last_device_alarm_restored_seq
 
     def get_device(self, device_id: str) -> Device | None:
         """Get a device by its ID.
@@ -766,12 +821,22 @@ class HomelyWebSocketClient:
 
         envelope = {"type": event_type, "data": event_data}
         try:
-            return ack_id, WsEventAdapter.validate_python(envelope)
+            event = WsEventAdapter.validate_python(envelope)
         except PydanticValidationError:
-            self._logger.debug(
-                "WebSocket %s: unrecognised event type %r", self.name, event_type
+            event = WsEventUnknown(type=str(event_type), data={})
+        if isinstance(event, WsEventUnknown):
+            # A known type ends up here when its contents did not validate. Log the
+            # field names only, since the values can identify people.
+            known = event.type in set(WsEventType)
+            self._logger.log(
+                logging.WARNING if known else logging.DEBUG,
+                "WebSocket %s: %s event type %r (fields: %s)",
+                self.name,
+                "unexpected contents in" if known else "unrecognised",
+                event.type,
+                sorted(event_data) if isinstance(event_data, dict) else None,
             )
-            return ack_id, None
+        return ack_id, event
 
     def register_event_callback(
         self,
