@@ -147,7 +147,9 @@ class HomelyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, HomelyHomeStat
         if now < self._rate_limited_until:
             remaining = self._rate_limited_until - now
             if self.data:
-                _LOGGER.debug("Rate limited, returning cached data (%.0fs remaining)", remaining)
+                _LOGGER.debug(
+                    "Rate limited, returning cached data (%.0fs remaining)", remaining
+                )
                 return self.data
             raise UpdateFailed(f"Rate limited by Homely API, retry in {remaining:.0f}s")
 
@@ -180,7 +182,9 @@ class HomelyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, HomelyHomeStat
         except HomelyRateLimitError as err:
             # Wait 5× the reported retry_after — Homely's actual rate limit window
             # appears to be longer than the reported value.
-            self._rate_limited_until = asyncio.get_event_loop().time() + max(120, err.retry_after * 10)
+            self._rate_limited_until = asyncio.get_event_loop().time() + max(
+                120, err.retry_after * 10
+            )
             _LOGGER.warning("Rate limited by Homely API: %s", err)
             if self.data:
                 return self.data
