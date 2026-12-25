@@ -1,7 +1,7 @@
 # Homely Home Assistant Integration
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
-![Version](https://img.shields.io/badge/version-2.1.1-blue.svg)
+![Version](https://img.shields.io/badge/version-2.1.4-blue.svg)
 ![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2025.1.0+-green.svg)
 
 Native Home Assistant integration for Homely alarm systems with real-time WebSocket updates and multi-location support.
@@ -23,15 +23,18 @@ The integration talks to Homely's undocumented cloud API, reverse-engineered fro
 ### Real-Time Updates
 
 - WebSocket push notifications for instant state changes
-- Automatic reconnection with exponential backoff
+- Automatic reconnection, from 30 seconds up to every 5 minutes until it succeeds
 - REST API fallback when WebSocket unavailable
-- Dynamic polling (30s-30min based on connection health)
+- Polling every 30 minutes while the WebSocket is up, every 2-4 minutes otherwise
+- Entities become unavailable when the state has not been confirmed for 10 minutes
 
 ### Supported Entities
 
+- **Alarm control panel**: Arm (away, home, night) and disarm with your Homely PIN
 - **Binary Sensors**: Motion, entry (door/window), flood, smoke, tamper, battery status
 - **Sensors**: Alarm state, temperature, signal strength, energy/metering
-- **Buttons**: Manual refresh trigger
+- **Events**: Arm/disarm and who did it, alarm triggered/restored per device
+- **Buttons**: Manual refresh, mark the gateway log as read
 
 ### Multi-Location
 
@@ -78,7 +81,7 @@ Copy `custom_components/homely` to your HA `custom_components` directory and res
 ## Architecture
 
 ```
-Homely Cloud API (sdk.iotiliti.cloud)
+Homely Cloud API (api.homely.no)
     ↓
 [REST API] ← Initial state & periodic validation
 [WebSocket] ← Real-time push updates
@@ -128,7 +131,7 @@ Configuration stored in `.ha_docker_test/config/`.
 ## Known Limitations
 
 - Cloud-dependent (no local API available)
-- Read-only (arm/disarm not yet implemented)
+- Energy sensors assume kWh, and power has no unit, since the units used by the API are not confirmed
 - Requires internet connectivity
 
 ---
@@ -145,7 +148,7 @@ Configuration stored in `.ha_docker_test/config/`.
 
 ## Project Status
 
-**Version**: 1.0.1
+**Version**: 2.1.4
 **Quality Tier**: Bronze-Ready (95% complete)
 **Type Coverage**: 87% (116/133 functions)
 **Test Coverage**: 85%

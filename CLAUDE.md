@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a Home Assistant custom integration for Homely alarm systems. The integration connects to the Homely API (sdk.iotiliti.cloud) to monitor and control alarm systems, sensors, and devices. It uses both REST API polling and WebSocket connections for real-time updates.
+This is a Home Assistant custom integration for Homely alarm systems. The integration connects to the Homely API (api.homely.no, the API of the mobile app) to monitor and control alarm systems, sensors, and devices. It uses both REST API polling and WebSocket connections for real-time updates.
 
 ## Development Commands
 
@@ -49,7 +49,7 @@ make clean  # Remove build artifacts, cache, and coverage files
 - `HomelyApi`: REST API client for authentication and data fetching
   - Token management with automatic refresh
   - Location and device data retrieval
-- `HomelyWebSocketClient`: Real-time event handling via Socket.IO
+- `HomelyWebSocketClient`: Real-time event handling via Socket.IO v2 (EIO=3)
   - Manages WebSocket connections per location
   - Auto-reconnection with exponential backoff
 - `HomelyHomeState`: State container that merges REST API data with WebSocket updates
@@ -59,8 +59,10 @@ make clean  # Remove build artifacts, cache, and coverage files
 **Data Coordinator** (`coordinator.py`):
 - `HomelyDataUpdateCoordinator`: Manages data flow and WebSocket lifecycle
   - Maintains dict of `HomelyHomeState` objects keyed by location_id
-  - Dynamic polling interval based on WebSocket health (30s-30min)
-  - Handles WebSocket reconnection with exponential backoff (30s to 5min)
+  - Polling interval follows WebSocket health (constants in `const.py`: 2-30 min)
+  - Reconnects WebSockets with backoff (30s to 5min) until it succeeds, then refetches
+  - Keeps cached data for `STALE_DATA_TIMEOUT` during outages, then fails the update
+  - WebSocket events set `self.data` directly. Do not use `async_set_updated_data()`: it restarts the polling timer
   - Rate-limits error-triggered refreshes (max 1 per 60s)
 
 **Data Models** (`models.py`):
