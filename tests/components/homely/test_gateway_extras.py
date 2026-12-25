@@ -9,6 +9,7 @@ From homely_sniffs.json:
 
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 
 from custom_components.homely.coordinator import GatewayExtrasCoordinator
 from custom_components.homely.models import (
@@ -169,6 +170,22 @@ class TestHomelyGatewayGsmSignalSensor:
             extras, mock_coordinator_basic, TEST_LOCATION_ID, gw
         )
         assert sensor.native_value == "HIGH"
+
+    @pytest.mark.parametrize(
+        ("reported", "state"), [("FINE", "FINE"), ("SOMETHING_NEW", None)]
+    )
+    def test_state_is_always_a_valid_option(
+        self, mock_coordinator_basic, reported, state
+    ):
+        """Home Assistant raises if an enum sensor has a value it does not list."""
+        sensor = HomelyGatewayGsmSignalSensor(
+            _make_extras_coordinator(signal_strength=reported),
+            mock_coordinator_basic,
+            TEST_LOCATION_ID,
+            _make_gateway_mock(),
+        )
+        assert sensor.native_value == state
+        assert state is None or state in sensor.options
 
     def test_native_value_none_when_no_networks(self, mock_coordinator_basic):
         extras = _make_extras_coordinator(networks=False)

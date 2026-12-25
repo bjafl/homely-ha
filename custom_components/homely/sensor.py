@@ -42,6 +42,18 @@ from .models import (
 _LOGGER = logging.getLogger(__name__)
 
 
+def _known_option(sensor: SensorEntity, value: str | None) -> str | None:
+    """Return the value if the enum sensor lists it, otherwise None.
+
+    Homely does not document its values, and Home Assistant refuses to add or
+    update an enum sensor whose value is not in the options.
+    """
+    if value is None or value in (sensor.options or []):
+        return value
+    _LOGGER.debug("Unknown value for %s: %r", sensor.translation_key, value)
+    return None
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: ConfigEntry,
@@ -678,7 +690,7 @@ class HomelyGatewayConnectionSensor(HomelyGatewaySensorBase):
         if not gw or not gw.features or not gw.features.connection:
             return None
         state = gw.features.connection.states.source
-        return state.value if state else None
+        return _known_option(self, state.value if state else None)
 
 
 class HomelyRemainingPinAttemptsSensor(
@@ -779,6 +791,7 @@ class HomelyGatewayGsmSignalSensor(HomelyGatewayExtrasEntity):
             "NO_CONNECTION",
             "VERY_LOW",
             "LOW",
+            "FINE",
             "MEDIUM",
             "HIGH",
             "VERY_HIGH",
@@ -791,7 +804,7 @@ class HomelyGatewayGsmSignalSensor(HomelyGatewayExtrasEntity):
         data = self.coordinator.data
         networks = data["networks"] if data else None
         gsm = networks.gsm if networks else None
-        return gsm.signal_strength if gsm else None
+        return _known_option(self, gsm.signal_strength if gsm else None)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
