@@ -7,8 +7,10 @@ import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_LOCATION, CONF_PASSWORD, CONF_USERNAME, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceRegistry
 
@@ -21,6 +23,7 @@ from .const import (
 from .coordinator import GatewayExtrasCoordinator, HomelyDataUpdateCoordinator
 from .exceptions import HomelyAuthInvalidError, HomelyError, HomelyRateLimitError
 from .homely_api import HomelyApi
+from .models import Device
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -134,12 +137,78 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Set up platforms
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _link_devices_to_gateway(hass, entry, coordinator)
+    if entry.minor_version < 2:
+        _remove_leftover_entities(hass, entry, coordinator)
+        hass.config_entries.async_update_entry(entry, minor_version=2)
 
     # Start WebSocket connections for all locations
     await coordinator.async_reload_selected_locations(valid_selected)
 
     _LOGGER.info("Homely integration setup complete")
     return True
+
+
+@callback
+def _link_devices_to_gateway(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: HomelyDataUpdateCoordinator
+) -> None:
+    """Show each device as connected through the gateway of its location.
+
+    Done here because `via_device` in DeviceInfo stops working in HA 2027.8, and
+    its replacement does not exist in the oldest versions we support.
+    """
+    registry = dr.async_get(hass)
+    devices = {
+        identifier: device.id
+        for device in dr.async_entries_for_config_entry(registry, entry.entry_id)
+        for identifier in device.identifiers
+    }
+    for location_id, home_state in coordinator.data.items():
+        if (gateway_id := devices.get((DOMAIN, location_id))) is None:
+            continue
+        for device in home_state.devices:
+            if (device_id := devices.get((DOMAIN, str(device.id)))) is not None:
+                registry.async_update_device(device_id, via_device_id=gateway_id)
+
+
+def _leftover_unique_ids(device: Device) -> set[str]:
+    """Return the IDs of entities the previous API had, but this device lacks."""
+    features = device.features
+    battery = features.battery.states if features.battery else None
+    diagnostic = features.diagnostic.states if features.diagnostic else None
+    leftover = set()
+    if battery is None or battery.defect is None:
+        leftover.add(f"{device.id}_battery_defect")
+    if diagnostic is None or (
+        diagnostic.signal_strength is None and diagnostic.network_link_strength is None
+    ):
+        leftover.add(f"{device.id}_signal_strength")
+    if features.alarm is None:
+        leftover.add(f"{device.id}_alarm_trigger")
+    return leftover
+
+
+@callback
+def _remove_leftover_entities(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: HomelyDataUpdateCoordinator
+) -> None:
+    """Remove entities that stay unavailable since the change of API.
+
+    Runs once per config entry, so a value that is missing for a while later on
+    never costs the user an entity.
+    """
+    leftover = {
+        unique_id
+        for home_state in coordinator.data.values()
+        for device in home_state.devices
+        for unique_id in _leftover_unique_ids(device)
+    }
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if entity.unique_id in leftover:
+            _LOGGER.info("Removing leftover entity %s", entity.entity_id)
+            registry.async_remove(entity.entity_id)
 
 
 async def async_remove_entry_device(

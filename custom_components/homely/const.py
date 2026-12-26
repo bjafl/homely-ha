@@ -9,6 +9,11 @@ FALLBACK_SCAN_INTERVAL = 120
 WS_ACTIVE_SCAN_INTERVAL = 30 * 60
 # How long the last known state is shown when it can no longer be confirmed
 STALE_DATA_TIMEOUT = 10 * 60
+# Gateway details (mobile signal and log), and how soon to retry after a failure
+GATEWAY_EXTRAS_SCAN_INTERVAL = 60 * 60
+GATEWAY_EXTRAS_RETRY_INTERVAL = 5 * 60
+# How long the last known gateway details are shown while fetching them fails
+GATEWAY_EXTRAS_STALE_TIMEOUT = 3 * 60 * 60
 # Back off for retry_after * factor when rate limited, but at least the minimum
 RATE_LIMIT_BACKOFF_FACTOR = 10
 RATE_LIMIT_MIN_BACKOFF = 120

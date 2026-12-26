@@ -107,7 +107,6 @@ class HomelySensorBase[T: (bool, int, float, str)](
     def device_info(self) -> dr.DeviceInfo:
         """Return device info."""
         return dr.DeviceInfo(
-            via_device=(DOMAIN, self.location_id),
             identifiers={(DOMAIN, self.device_id)},
             name=self.device_name,
             suggested_area=self.device_location,

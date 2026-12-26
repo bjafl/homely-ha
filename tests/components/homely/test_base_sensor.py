@@ -64,7 +64,8 @@ class TestHomelySensorBase:
         assert device_info.get("model") == mock_device.model_name
         assert device_info.get("serial_number") == mock_device.serial_number
         assert device_info.get("suggested_area") == mock_device.location
-        assert device_info.get("via_device") == (DOMAIN, TEST_LOCATION_ID)
+        # Deprecated, the link is made in __init__.py instead
+        assert "via_device" not in device_info
         assert device_info.get("model_id") == str(mock_device.model_id)
 
     def test_get_manufacturer(self, mock_coordinator_basic, mock_device):

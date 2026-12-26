@@ -17,6 +17,9 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import (
     DOMAIN,
     FALLBACK_SCAN_INTERVAL,
+    GATEWAY_EXTRAS_RETRY_INTERVAL,
+    GATEWAY_EXTRAS_SCAN_INTERVAL,
+    GATEWAY_EXTRAS_STALE_TIMEOUT,
     RATE_LIMIT_BACKOFF_FACTOR,
     RATE_LIMIT_MIN_BACKOFF,
     STALE_DATA_TIMEOUT,
@@ -77,17 +80,38 @@ class GatewayExtrasCoordinator(DataUpdateCoordinator[GatewayExtrasData]):
             _LOGGER,
             config_entry=config_entry,
             name=f"{DOMAIN} gateway extras ({location_id})",
-            update_interval=timedelta(hours=1),
+            update_interval=timedelta(seconds=GATEWAY_EXTRAS_SCAN_INTERVAL),
         )
+        # When the details were last fetched (event loop time)
+        self._last_fetched: float | None = None
+
+    @staticmethod
+    def _now() -> float:
+        return asyncio.get_event_loop().time()
 
     async def _async_update_data(self) -> GatewayExtrasData:
         try:
             networks = await self.api.get_gateway_networks(self.gateway_id)
             log_entries = await self.api.get_gateway_log(self.gateway_id)
+        except HomelyRateLimitError as err:
+            # Retrying soon would only prolong the rate limit
+            return self._cached_or_fail(
+                f"Could not fetch gateway details: {err}",
+                GATEWAY_EXTRAS_SCAN_INTERVAL,
+                err,
+            )
         except HomelyError as err:
-            raise UpdateFailed(f"Could not fetch gateway details: {err}") from err
+            return self._cached_or_fail(
+                f"Could not fetch gateway details: {err}",
+                GATEWAY_EXTRAS_RETRY_INTERVAL,
+                err,
+            )
         if networks is None and log_entries is None:
-            raise UpdateFailed("Homely returned no gateway details")
+            return self._cached_or_fail(
+                "Homely returned no gateway details", GATEWAY_EXTRAS_RETRY_INTERVAL
+            )
+        self._last_fetched = self._now()
+        self.update_interval = timedelta(seconds=GATEWAY_EXTRAS_SCAN_INTERVAL)
         return GatewayExtrasData(
             networks=networks,
             log_entries=log_entries,
@@ -97,6 +121,20 @@ class GatewayExtrasCoordinator(DataUpdateCoordinator[GatewayExtrasData]):
                 else None
             ),
         )
+
+    def _cached_or_fail(
+        self, message: str, retry_after: float, err: Exception | None = None
+    ) -> GatewayExtrasData:
+        """Return the last known details, unless they are too old."""
+        self.update_interval = timedelta(seconds=retry_after)
+        if (
+            self.data
+            and self._last_fetched is not None
+            and self._now() - self._last_fetched < GATEWAY_EXTRAS_STALE_TIMEOUT
+        ):
+            _LOGGER.debug("%s, keeping the last known details", message)
+            return self.data
+        raise UpdateFailed(message) from err
 
 
 class HomelyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, HomelyHomeState]]):

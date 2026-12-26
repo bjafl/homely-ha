@@ -46,6 +46,8 @@ class HomelyConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Homely."""
 
     VERSION = 1
+    # 2: entities left over from the previous API have been removed
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         """Initialize flow."""

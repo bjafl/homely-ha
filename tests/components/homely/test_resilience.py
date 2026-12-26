@@ -14,6 +14,8 @@ import pytest
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
@@ -26,7 +28,10 @@ from custom_components.homely.const import (
     HomelyUrls,
 )
 from custom_components.homely.coordinator import HomelyDataUpdateCoordinator
-from custom_components.homely.exceptions import HomelyWebSocketError
+from custom_components.homely.exceptions import (
+    HomelyRateLimitError,
+    HomelyWebSocketError,
+)
 from custom_components.homely.homely_api import HomelyWebSocketClient
 
 from .conftest import create_mock_response
@@ -602,3 +607,92 @@ class TestGatewayDetails:
         coordinator = hass.data[DOMAIN][entry.entry_id]
         await coordinator.gateway_extras_coordinators[TEST_LOCATION_ID].async_refresh()
         assert state(hass, unread) == STATE_UNKNOWN
+
+    async def test_timeout_keeps_values_and_retries_soon(
+        self, hass, entry, server, clock
+    ):
+        unread = f"{TEST_LOCATION_ID}_gateway_unread_log"
+        path = f"/gateways/{GATEWAY_ID}/networks"
+        extras = hass.data[DOMAIN][entry.entry_id].gateway_extras_coordinators[
+            TEST_LOCATION_ID
+        ]
+        server.offline = True
+        await extras.async_refresh()
+        assert state(hass, unread) == "0"
+        assert extras.update_interval == timedelta(minutes=5)
+
+        server.offline = False
+        calls = server.calls[path]
+        await clock.advance(310)
+        assert server.calls[path] == calls + 1
+        assert extras.update_interval == timedelta(hours=1)
+
+    async def test_old_values_are_not_kept_forever(self, hass, entry, server):
+        extras = hass.data[DOMAIN][entry.entry_id].gateway_extras_coordinators[
+            TEST_LOCATION_ID
+        ]
+        server.offline = True
+        extras._last_fetched -= 3 * 60 * 60
+        await extras.async_refresh()
+        assert state(hass, f"{TEST_LOCATION_ID}_gateway_unread_log") == (
+            STATE_UNAVAILABLE
+        )
+        # The button is the way to try again, so it must still work
+        refresh = f"{TEST_LOCATION_ID}_gateway_extras_refresh"
+        assert state(hass, refresh) != STATE_UNAVAILABLE
+
+    async def test_rate_limit_is_not_retried_early(self, hass, entry):
+        extras = hass.data[DOMAIN][entry.entry_id].gateway_extras_coordinators[
+            TEST_LOCATION_ID
+        ]
+        with patch.object(
+            extras.api,
+            "get_gateway_networks",
+            side_effect=HomelyRateLimitError("limited", 10),
+        ):
+            await extras.async_refresh()
+        assert extras.last_update_success
+        assert extras.update_interval == timedelta(hours=1)
+
+
+class TestRegistries:
+    async def test_devices_are_linked_to_the_gateway(self, hass, entry, caplog):
+        devices = {
+            identifier[1]: device
+            for device in dr.async_entries_for_config_entry(
+                dr.async_get(hass), entry.entry_id
+            )
+            for identifier in device.identifiers
+        }
+        assert devices[DEVICE_ID].via_device_id == devices[TEST_LOCATION_ID].id
+        assert "via_device" not in caplog.text
+
+    @pytest.mark.parametrize(("minor_version", "removed"), [(1, True), (2, False)])
+    async def test_leftover_entities_are_removed_once(
+        self, hass, mock_config_entry, server, clock, minor_version, removed
+    ):
+        mock_config_entry.add_to_hass(hass)
+        hass.config_entries.async_update_entry(
+            mock_config_entry, minor_version=minor_version
+        )
+        registry = er.async_get(hass)
+        leftover = registry.async_get_or_create(
+            "binary_sensor",
+            DOMAIN,
+            f"{DEVICE_ID}_battery_defect",
+            config_entry=mock_config_entry,
+        )
+        in_use = registry.async_get_or_create(
+            "event",
+            DOMAIN,
+            f"{DEVICE_ID}_alarm_trigger",
+            config_entry=mock_config_entry,
+        )
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+        assert (registry.async_get(leftover.entity_id) is None) is removed
+        assert registry.async_get(in_use.entity_id) is not None
+        assert mock_config_entry.minor_version == 2
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()

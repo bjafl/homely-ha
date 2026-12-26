@@ -92,6 +92,11 @@ class _GatewayExtrasButtonBase(
         self._gateway_id = str(gateway.id)
 
     @property
+    def available(self) -> bool:
+        """Always available: the buttons are most useful after a failed fetch."""
+        return True
+
+    @property
     def device_info(self) -> dr.DeviceInfo:
         """Attach to the gateway device."""
         return dr.DeviceInfo(
